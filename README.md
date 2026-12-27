@@ -5,9 +5,9 @@ measure and decode, and runs test sequences that set up the scope, guide you, re
 
 ![The scope view](docs/images/scope.png)
 
-> **Status: early version.** Connecting, the live view and the settings of 0.1 have been tried on a real DS1054Z. Reading the
-> memory, the trigger types other than edge, and the test sequences have so far only been run on the simulated scope.
-> Please report what does and does not work on your hardware.
+> **Status: early version.** Connecting, the live view, the settings, reading the memory and choosing other trigger types have
+> been tried on a real DS1054Z. Not every detail of every trigger type has been checked there, and the test sequences have so
+> far only been run on the simulated scope. Please report what does and does not work on your hardware.
 
 ## Why
 
