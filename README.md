@@ -129,6 +129,11 @@ the formulas in `maths.py` and the decoders in `decode.py` are tables too: add a
 
 Pushing a tag such as `v0.2.0` builds all packages and puts them in a draft release.
 
+## AI assistance
+
+AI tools assisted with the development of parts of this project. ScopeDeck itself does not include AI functionality.
+This acknowledgement is voluntary.
+
 ## Licence
 
 GNU General Public License, version 3 or later; see [LICENSE](LICENSE). Parts made by others are listed in
