@@ -4,10 +4,12 @@ import json
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from scopedeck import app as web
 from scopedeck import cli
+from scopedeck.capture import Capture, Trace, pack
 
 
 @pytest.fixture
@@ -53,7 +55,7 @@ def test_whole_run_over_http(server):
     assert call(port, "/api/connect", {"demo": True})[1]["model"] == "DS1054Z"
     app.sim.trigger_delay = 0.1
     live = call(port, "/api/live")[1]
-    assert len(live["traces"]["1"]["codes"]) == 1200
+    assert len(live["frame"]["traces"]["ch1"]["lo"]) == 1200
     assert call(port, "/api/set", {"key": "time.scale", "value": 0.01})[1]["state"]["time.scale"] == 0.01
     assert call(port, "/api/channel-probe", {"channel": 2, "probe": "lem-ctsr-03p"})[0] == 200
     call(port, "/api/run/start", {"id": "leakage-switch-on", "params": {"range": 0.4}})
@@ -93,3 +95,111 @@ def test_command_line(tmp_path, capsys):
     assert data["overall"] == "warn" and data["results"]["total"]["unit"] == "A"
     assert len(list(tmp_path.glob("leakage-steady-*"))) == 2
     assert cli.main(["run", "nope", "--demo"]) == 2
+
+
+def wait_for_recording(port):
+    end = time.monotonic() + 20
+    while (view := call(port, "/api/recording")[1])["reader"]["active"]:
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    assert view["reader"]["phase"] == "done", view
+    return view["info"]
+
+
+def work(port, **parts):
+    status, data = call(port, "/api/work", parts)
+    assert status == 200, data
+    return data["work"]
+
+
+def test_recording_view(server):
+    app, port = server
+    call(port, "/api/connect", {"demo": True})
+    app.sim.trigger_delay = 0.1
+    assert call(port, "/api/recording/frame")[0] == 400
+    work(port, maths={"m1": {"text": "rms(ch1, 20m)"}}, measures=[{"name": "mean", "sources": ["m1"]}],
+         spectrum={"on": True, "source": "ch1"})
+    call(port, "/api/recording/read", {"once": True})
+    info = wait_for_recording(port)
+    assert info["points"] == 120000 and set(info["channels"]) == {"ch1", "ch2"}
+    frame = call(port, "/api/recording/frame?from=-0.02&to=0.02&bins=500")[1]
+    assert set(frame["traces"]) == {"ch1", "ch2", "m1"} and len(frame["traces"]["ch1"]["lo"]) <= 500
+    assert frame["measures"][0]["value"] == pytest.approx(0.0122, rel=0.05)
+    assert frame["spectrum"]["peaks"][0][0] == pytest.approx(50, abs=3)
+    assert "measures" not in call(port, "/api/recording/frame?light=1")[1]
+    table = call(port, "/api/table?recorded=1&from=-0.001&to=0.001", raw=True)[1].decode().splitlines()
+    assert table[0] == "time (s),CH1 (A),CH2 (V),M1 (A)" and len(table) > 3000
+    blob = call(port, "/api/recording/file", raw=True)[1]
+    app.bench.recording = None
+    assert call(port, "/api/run/open", blob)[1]["info"]["points"] == 120000
+
+
+def test_test_recording_in_the_recording_view(server):
+    app, port = server
+    call(port, "/api/connect", {"demo": True})
+    call(port, "/api/run/start", {"id": "supply-ripple"})
+    while (view := call(port, "/api/run")[1])["active"] or view["phase"] != "done":
+        call(port, "/api/run/proceed", {})
+        time.sleep(0.02)
+    info = call(port, "/api/recording/run", {"run": view["run"]})[1]["info"]
+    assert info["title"] == "Power supply ripple" and info["channels"]["ch1"]["unit"] == "V"
+
+
+def test_decoding_over_http(server):
+    _, port = server
+    call(port, "/api/connect", {"demo": True})
+    for scene, item, expected in (("uart", {"kind": "uart", "show": "text"}, "S"), ("i2c", {"kind": "i2c"}, "48 write"),
+                                  ("spi", {"kind": "spi", "cs": "ch4"}, "9F")):
+        call(port, "/api/demo", {"name": scene})
+        work(port, decoders=[item])
+        lane = call(port, "/api/live")[1]["frame"]["decoders"][0]
+        assert not lane["problem"] and expected in [e["text"] for e in lane["lanes"][0]["events"]], (scene, lane)
+        assert expected.encode() in call(port, "/api/decoded?index=0", raw=True)[1]
+
+
+def test_live_statistics_and_references(server):
+    app, port = server
+    call(port, "/api/connect", {"demo": True})
+    work(port, measures=[{"name": "rms", "sources": ["ch1"]}])
+    for _ in range(4):
+        row = call(port, "/api/live")[1]["frame"]["measures"][0]
+    assert row["stats"]["count"] == 4 and row["stats"]["low"] <= row["value"] <= row["stats"]["high"]
+    call(port, "/api/action", {"name": "stop"})
+    call(port, "/api/live")
+    before = call(port, "/api/live")[1]["frame"]["measures"][0]["stats"]["count"]
+    assert call(port, "/api/live")[1]["frame"]["measures"][0]["stats"]["count"] == before  # the same screen counts once
+    assert call(port, "/api/refs/save", {"ref": "r1", "source": "ch1"})[1]["refs"]["r1"]["label"] == "CH1"
+    assert "r1" in call(port, "/api/live")[1]["frame"]["traces"]
+    assert "r1" in web.App().bench.refs  # still there after a restart
+    assert call(port, "/api/refs/delete", {"ref": "r1"})[1]["refs"] == {}
+
+
+def test_choices_are_kept_and_checked(server):
+    _, port = server
+    assert call(port, "/api/work", {"maths": {"m1": {"text": "import os"}}})[0] == 400
+    assert call(port, "/api/work", {"maths": {"m1": {"text": "m2 + 1"}, "m2": {"text": "ch1"}}})[0] == 400
+    assert call(port, "/api/work", {"measures": [{"name": "rms", "sources": ["ch1", "ch2"]}]})[0] == 400
+    kept = work(port, maths={"m2": {"text": "ch1 - ch2"}})
+    assert web.App().bench.work == kept
+
+
+def test_every_trigger_type_over_http(server):
+    app, port = server
+    call(port, "/api/connect", {"demo": True})
+    settings = call(port, "/api/hello")[1]["settings"]
+    modes = next(s for s in settings if s["key"] == "trig.mode")["options"]
+    for mode in modes:
+        state = call(port, "/api/set", {"key": "trig.mode", "value": mode["value"]})[1]["state"]
+        used = [s for s in settings if s["when"].get("trig.mode") == [mode["value"]]]
+        assert used and all(s["key"] in state for s in used if len(s["when"]) == 1), mode
+    assert call(port, "/api/live")[1]["missing"] == []
+
+
+@pytest.mark.parametrize("change", [{"dt": 0.0}, {"dt": float("nan")}, {"traces": {}}, {"traces": {"evil": None}}])
+def test_damaged_recordings_are_refused(server, change):
+    _, port = server
+    good = {"t0": 0.0, "dt": 1e-6, "traces": {"ch1": Trace(np.zeros(100, np.uint8), 0.01, 127)}, "meta": {}}
+    if "evil" in change.get("traces", {}):
+        change = {"traces": {"evil": good["traces"]["ch1"]}}
+    status, data = call(port, "/api/run/open", pack({"main": Capture(**{**good, **change})}, {"kind": "recording"}))
+    assert status == 400 and data["error"].startswith("This recording")

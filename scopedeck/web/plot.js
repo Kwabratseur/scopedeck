@@ -13,8 +13,9 @@ function si(value, unit = "", digits = 3) {
     if (Math.abs(value) >= f * 0.9995 || f === 1e-9) return num(value / f) + " " + p + unit;
 }
 
-/* "20m", "1.5 kHz", "50 mA" and "2e-3" are all numbers. */
+/* "20m", "1.5 kHz", "50 mA", "2e-3" and "0x5A" are all numbers. */
 function parseSI(text) {
+  if (/^\s*0x[0-9a-f]+\s*$/i.test(text)) return parseInt(text, 16);
   const m = /^\s*([-+]?(?:\d+[.,]?\d*|[.,]\d+)(?:e[-+]?\d+)?)\s*([GMkmuµn]?)/i.exec(text);
   if (!m) return null;
   const f = { G: 1e9, M: 1e6, k: 1e3, K: 1e3, m: 1e-3, u: 1e-6, "µ": 1e-6, n: 1e-9 }[m[2]] || 1;
@@ -40,6 +41,21 @@ function fit(canvas) {
   g.font = "500 13px Barlow, system-ui, sans-serif";
   g.textBaseline = "middle";
   return { g, w: box.width, h: box.height };
+}
+
+/* A line, or a band from lowest to highest when there are more samples than pixels. */
+function drawEnvelope(g, d, X, Y, colour, width, dash) {
+  g.strokeStyle = g.fillStyle = colour; g.lineWidth = width; g.lineJoin = "round"; g.beginPath();
+  if (d.hi) {
+    d.hi.forEach((v, j) => g.lineTo(X(d.t0 + j * d.dt), Y(v)));
+    for (let j = d.lo.length - 1; j >= 0; j--) g.lineTo(X(d.t0 + j * d.dt), Y(d.lo[j]));
+    g.closePath(); g.fill();
+  } else {
+    if (dash) g.setLineDash(dash);
+    d.lo.forEach((v, j) => g.lineTo(X(d.t0 + j * d.dt), Y(v)));
+  }
+  g.stroke(); g.setLineDash([]);
+  if (!d.hi && d.lo.length && X(d.t0 + d.dt) - X(d.t0) > 9) d.lo.forEach((v, j) => { g.beginPath(); g.arc(X(d.t0 + j * d.dt), Y(v), 2.4, 0, 7); g.fill(); });
 }
 
 /* One graph of a test result. `zoom` is shared, so all graphs of a result move together. */
@@ -89,14 +105,8 @@ class Graph {
     for (const t of ticks(this.a, this.b, Math.max(3, w / 110))) { g.beginPath(); g.moveTo(X(t), top); g.lineTo(X(t), bottom); g.stroke(); g.fillText(si(t, "s"), Math.min(X(t), w - 28), h - 12); }
     g.save(); g.beginPath(); g.rect(this.left, 0, w - this.left - 12, bottom); g.clip();
     this.data.forEach((d, i) => {
-      const k = i - (p.behind ? 1 : 0), colour = k < 0 ? "#4a6a72" : css(this.colours[k % 3]);
-      g.strokeStyle = g.fillStyle = colour; g.lineWidth = k < 0 ? 1 : 1.7; g.lineJoin = "round"; g.beginPath();
-      if (d.hi) {
-        d.hi.forEach((v, j) => g.lineTo(X(d.t0 + j * d.dt), Y(v)));
-        for (let j = d.lo.length - 1; j >= 0; j--) g.lineTo(X(d.t0 + j * d.dt), Y(d.lo[j]));
-        g.closePath(); g.fill();
-      } else d.lo.forEach((v, j) => g.lineTo(X(d.t0 + j * d.dt), Y(v)));
-      g.stroke();
+      const k = i - (p.behind ? 1 : 0);
+      drawEnvelope(g, d, X, Y, k < 0 ? "#4a6a72" : css(this.colours[k % 3]), k < 0 ? 1 : 1.7);
     });
     g.setLineDash([7, 5]); g.lineWidth = 1.3; g.textAlign = "right"; g.strokeStyle = g.fillStyle = "#ff9583";
     for (const l of p.lines) { g.beginPath(); g.moveTo(this.left, Y(l.at)); g.lineTo(w, Y(l.at)); g.stroke(); g.fillText(l.label, w - 20, Y(l.at) - 9); }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- Recording view: read the scope's full memory, zoom, move, save as a table or file, and open again without a scope.
+- 35 measurements with statistics and a trend, on the whole screen or between the cursors.
+- Spectrum, four maths channels, four references, and decoders for UART, I²C and SPI.
+- All 15 trigger types can be set completely.
+- The raw signal of a test can be opened in the recording view.
+- The simulated scope has example signals: mains, PWM, UART, I²C and SPI.
+- Security: a sequence made by someone else could put HTML in a saved report. That text is now escaped, and reports
+  cannot run scripts.
+- Fixed: a slow click on a button could be lost while the live screen was running.
+
 ## 0.1.1
 
 - Licence: GNU General Public License, version 3 or later.

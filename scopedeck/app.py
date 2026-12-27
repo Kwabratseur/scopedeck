@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from . import APP_NAME, __version__, ds1000z, dsp, paths, probes, report, runner, sequence, sim
+from . import APP_NAME, __version__, bench, decode, ds1000z, dsp, maths, meters, paths, probes, report, runner, sequence, sim, spectrum
 from .capture import pack, unpack
 from .dsp import AnalysisError
 from .link import LinkError, SocketLink, identify
@@ -51,6 +51,47 @@ def find_scopes():
     return [{"host": h, "idn": idn, "supported": bool(ds1000z.DS1000Z.IDN.match(idn))} for h, idn in answers if idn]
 
 
+class Reader:
+    """Reads the scope's memory in the background."""
+
+    def __init__(self, app, once):
+        self.app, self.once, self.phase, self.progress, self.error = app, once, "waiting" if once else "reading", 0.0, None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._main, daemon=True)
+        self._thread.start()
+
+    @property
+    def active(self):
+        return self._thread.is_alive()
+
+    def cancel(self):
+        self._stop.set()
+
+    def join(self, timeout=None):
+        self._thread.join(timeout)
+
+    def view(self):
+        return {"phase": self.phase, "progress": self.progress, "error": self.error, "active": self.active}
+
+    def _main(self):
+        app, scope = self.app, self.app.scope
+        try:
+            if self.once:
+                scope.action("single")
+                scope.wait_for_stop(self._stop.is_set)
+                self.phase = "reading"
+            shown = [n for n in scope.channels if scope.state.get(f"ch{n}.on")]
+            capture = scope.record(shown, progress=lambda f: setattr(self, "progress", f), cancelled=self._stop.is_set)
+            app.bench.recording = bench.Recording(capture, app.scales(shown), time.strftime("Recorded at %H:%M:%S"))
+            self.phase = "done"
+        except InterruptedError:
+            self.phase = "cancelled"
+        except (LinkError, AnalysisError, ValueError) as exc:
+            self.error, self.phase = str(exc), "failed"
+        except Exception as exc:  # a bug must reach the screen, not vanish in a thread
+            self.error, self.phase = f"Unexpected error: {type(exc).__name__}: {exc}", "failed"
+
+
 class App:
     def __init__(self):
         self.scope = self.sim = self.sim_server = None
@@ -59,6 +100,7 @@ class App:
         self.run, self.runs, self.ids = None, {}, itertools.count(1)
         self.clients, self.last_seen, self.had_client = 0, time.monotonic(), False
         self.prefs = {"host": "", "channel_probes": {}, **paths.load_json("settings.json", {})}
+        self.bench, self.reader = bench.Bench(self.prefs.get("bench")), None
 
     # -- connection
 
@@ -86,6 +128,9 @@ class App:
         return self.connection()
 
     def disconnect(self):
+        if self.reader and self.reader.active:
+            self.reader.cancel()
+            self.reader.join(5)
         if self.run and self.run.active:
             self.run.cancel()
             self.run.join(5)
@@ -95,6 +140,8 @@ class App:
             self.sim_server.shutdown()
             self.sim_server.server_close()
         self.scope = self.sim = self.sim_server = self.host = None
+        self.bench.live = {}
+        self.bench.reset()
 
     def need_scope(self):
         if not self.scope:
@@ -105,6 +152,8 @@ class App:
         scope = self.need_scope()
         if self.run and self.run.active:
             raise NotReady("A test is running. Wait for it or cancel it first.")
+        if self.reader and self.reader.active:
+            raise NotReady("The memory of the scope is being read. Wait for it or cancel it first.")
         return scope
 
     def connection(self):
@@ -123,6 +172,12 @@ class App:
             "broken": broken, "prefs": self.prefs, "connection": self.connection(),
             "folder": str(paths.user_dir()), "runs": [self.summary(i) for i in self.runs],
             "ops": {"signals": sorted(dsp.SIGNAL_OPS), "measure": sorted(dsp.MEASURE_OPS)},
+            "work": self.bench.work, "refs": self.bench.ref_view(), "recording": self.recording_view(),
+            "meters": [{"name": k, **{f: m[f] for f in ("label", "group", "words", "signals", "hint")}} for k, m in meters.METERS.items()],
+            "decoders": {k: {f: d[f] for f in ("name", "words", "inputs", "params")} for k, d in decode.DECODERS.items()},
+            "windows": [{"value": k, "label": v[0]} for k, v in spectrum.WINDOWS.items()],
+            "formulas": [{"label": label, "text": text} for label, text in maths.PRESETS],
+            "demos": [{"value": k, "label": v[0]} for k, v in sim.DEMOS.items()],
         }
 
     @staticmethod
@@ -130,20 +185,91 @@ class App:
         return {**{k: seq.get(k) for k in ("id", "name", "about", "safety", "inputs", "params", "steps", "origin", "text")},
                 "analysis_params": sequence.analysis_params(seq)}
 
-    def live(self):
+    def live(self, gate=None, selected="ch1", band=(None, None)):
         scope = self.need_scope()
-        if self.run and self.run.active:
+        if self.run and self.run.active or self.reader and self.reader.active:
             return {"busy": True}
         with scope.link.lock:
             scope.refresh_next()
             status = scope.status()
-            out = {"busy": False, "status": status, "state": scope.state, "traces": {},
-                   "memory_options": ds1000z.memory_options(len(scope.active_channels()))}
+            out = {"busy": False, "status": status, "state": scope.state, "frame": None, "demo": self.sim and self.sim.scene,
+                   "missing": sorted(scope.missing), "memory_options": ds1000z.memory_options(len(scope.active_channels()))}
+            screens = None
             if status != "WAIT":  # leave the scope alone while it waits for a trigger
-                for n in scope.channels:
-                    if scope.state.get(f"ch{n}.on"):
-                        out["traces"][n] = scope.screen(n)
+                screens = {n: scope.screen(n) for n in scope.channels if scope.state.get(f"ch{n}.on")}
+        if screens is not None:
+            fresh = self.bench.set_live(screens, scope.state)
+            out["frame"] = self.bench.frame(False, None, gate, selected, fresh=fresh, band=band)
         return out
+
+    # -- analysis and recordings
+
+    def set_work(self, work):
+        self.prefs["bench"] = self.bench.set_work(work)
+        paths.save_json("settings.json", self.prefs)
+        return {"work": self.bench.work}
+
+    def recording_view(self):
+        rec = self.bench.recording
+        return {"reader": self.reader.view() if self.reader else None, "info": rec.info() if rec else None}
+
+    def read_memory(self, once):
+        with self.lock:
+            scope = self.need_free_scope()
+            if not any(scope.state.get(f"ch{n}.on") for n in scope.channels):
+                raise NotReady("Show at least one channel first.")
+            self.reader = Reader(self, bool(once))
+        return self.recording_view()
+
+    def scales(self, channels):
+        """How to turn BNC volts into the unit of each channel, with the probe's correction when it is known."""
+        state, out, known = self.scope.state, {}, probes.load()
+        for n in channels:
+            key = f"ch{n}"
+            ratio, unit = state[f"{key}.ratio"], state[f"{key}.unit"]
+            item = {"factor": ratio, "unit": {"VOLT": "V", "AMP": "A", "WATT": "W"}.get(unit, ""), "label": key.upper(),
+                    "scale": state[f"{key}.scale"], "offset": state[f"{key}.offset"]}
+            probe = known.get(self.prefs["channel_probes"].get(str(n)))
+            if probe and (unit == "AMP") == (probe["unit"] == "A") and ratio == self.scope.ratio_for(probe["volts_per_unit"]):
+                item.update(factor=1 / probes.volts_per_unit(probe), label=f"{key.upper()}, {probe['name']}")
+            out[key] = item
+        return out
+
+    def view_run(self, run_id, step=None):
+        """Look at the raw recording of a test with all functions of the recording view."""
+        run = self.get_run(run_id)
+        capture = run.captures[step or next(iter(run.captures))]
+        channels = {}
+        for name, wire in run.wiring.items():
+            probe = run.probes[wire["probe"]]
+            channels[f"ch{wire['channel']}"] = {"factor": 1 / probes.volts_per_unit(probe), "unit": probe["unit"],
+                                                "label": run.seq["inputs"][name]["label"]}
+        self.bench.recording = bench.Recording(capture, channels, run.seq["name"])
+        return self.recording_view()
+
+    def save_recording(self):
+        rec = self.bench.recording
+        if not rec:
+            raise ValueError("There is no recording yet.")
+        return pack({"main": rec.capture}, {"kind": "recording", "title": rec.title, "channels": rec.channels})
+
+    def show_demo(self, name):
+        scope = self.need_free_scope()
+        if not self.sim or name not in sim.DEMOS:
+            raise ValueError("This only works on the simulated scope.")
+        _, per_div, channels = sim.DEMOS[name]
+        self.sim.scene, self.sim.route = name, {}
+        with scope.link.lock:
+            scope.action("run")
+            scope.set("time.scale", per_div)
+            scope.set("time.offset", 5 * per_div if name in ("uart", "i2c", "spi") else 0)
+            for n in scope.channels:
+                scope.set(f"ch{n}.on", n in channels)
+                for key, value in {"ratio": 10, "offset": 0, **channels.get(n, {})}.items():
+                    scope.set(f"ch{n}.{key}", value)
+            scope.refresh()
+        self.bench.reset()
+        return {"state": scope.state}
 
     def set(self, key, value):
         scope = self.need_free_scope()
@@ -174,6 +300,11 @@ class App:
         paths.save_json("settings.json", self.prefs)
         scope.refresh_group(f"ch{channel}")
         return {"state": scope.state, "prefs": self.prefs}
+
+    def refs(self):
+        self.prefs["bench"] = self.bench.work
+        paths.save_json("settings.json", self.prefs)
+        return {"work": self.bench.work, "refs": self.bench.ref_view()}
 
     # -- test runs
 
@@ -264,6 +395,10 @@ class App:
 
     def open_recording(self, blob):
         captures, info = unpack(blob)
+        if info.get("kind") == "recording":
+            self.bench.recording = bench.Recording(next(iter(captures.values())), info.get("channels") or {},
+                                                   info.get("title", "Recording"))
+            return self.recording_view()
         run = runner.Run.restore(captures, info)
         self._file(run)
         return self.details(run.id)
@@ -282,6 +417,14 @@ POSTS = {
     "sequences/check": lambda a, b: {"id": sequence.parse(b["text"])["id"]},
     "sequences/save": lambda a, b: {"id": sequence.save_own(b["text"])["id"], "hello": a.hello()},
     "sequences/delete": lambda a, b: (sequence.delete_own(b["id"]), {"hello": a.hello()})[1],
+    "work": lambda a, b: a.set_work(b),
+    "work/reset": lambda a, b: a.bench.reset(),
+    "refs/save": lambda a, b: (a.bench.save_ref(b["ref"], b["source"], bool(b.get("recorded")), b.get("from"), b.get("to")), a.refs())[1],
+    "refs/delete": lambda a, b: (a.bench.delete_ref(b["ref"]), a.refs())[1],
+    "recording/read": lambda a, b: a.read_memory(b.get("once")),
+    "recording/cancel": lambda a, b: a.reader and a.reader.cancel(),
+    "recording/run": lambda a, b: a.view_run(b["run"], b.get("step")),
+    "demo": lambda a, b: a.show_demo(b["name"]),
     "run/start": lambda a, b: a.start_run(b["id"], b.get("params"), b.get("wiring")),
     "run/proceed": lambda a, b: a.run and a.run.proceed(),
     "run/force": lambda a, b: a.run and a.run.force(),
@@ -357,10 +500,25 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             return self._static(path)
         name = path[5:]
+        number = lambda k: float(q[k]) if q.get(k) else None
+        pair = lambda a, b: (number(a), number(b)) if q.get(a) and q.get(b) else None
         if name == "hello":
             self._json(app.hello())
         elif name == "live":
-            self._json(app.live())
+            self._json(app.live(pair("ga", "gb"), q.get("selected", "ch1"), (number("fa"), number("fb"))))
+        elif name == "recording":
+            self._json(app.recording_view())
+        elif name == "recording/frame":
+            self._json(app.bench.frame(True, pair("from", "to"), pair("ga", "gb"), q.get("selected", "ch1"), number("bins") or 1100,
+                                       bool(q.get("light")), band=(number("fa"), number("fb"))))
+        elif name == "recording/file":
+            self._download(app.save_recording(), "application/octet-stream", time.strftime("recording-%Y%m%d-%H%M%S.npz"))
+        elif name == "table":
+            self._download(app.bench.table(bool(q.get("recorded")), pair("from", "to")).encode(), "text/csv; charset=utf-8",
+                           time.strftime("signals-%Y%m%d-%H%M%S.csv"))
+        elif name == "decoded":
+            self._download(app.bench.decoded_table(bool(q.get("recorded")), int(q["index"])).encode(), "text/csv; charset=utf-8",
+                           time.strftime("decoded-%Y%m%d-%H%M%S.csv"))
         elif name == "run":
             self._json(app.run_view())
         elif name == "events":
@@ -370,7 +528,6 @@ class Handler(BaseHTTPRequestHandler):
         elif name == "run/details":
             self._json(app.details(int(q["run"])))
         elif name == "run/plot":
-            number = lambda k: float(q[k]) if q.get(k) else None
             self._json(app.plot(q["run"], q["signal"], number("from"), number("to")))
         elif name == "run/csv":
             self._download(app.csv(q["run"], q["plot"]).encode(), "text/csv; charset=utf-8", _slug(app.get_run(q["run"])) + ".csv")

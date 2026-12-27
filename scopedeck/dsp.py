@@ -23,6 +23,7 @@ class Signal:
     unit: str = "V"
     gain_error: float = 0.0  # relative, from the probe's data sheet
     offset_error: float = 0.0  # absolute, in `unit`
+    step: float = 0.0  # smallest difference the converter can see, 0 when unknown
 
     @property
     def t1(self):

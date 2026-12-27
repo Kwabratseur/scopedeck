@@ -23,7 +23,11 @@ def run(bench, seq_id, params=None, wiring=None):
 def test_every_setting_survives_a_round_trip(bench):
     _, driver = bench
     for spec in ds1000z.SETTINGS:
-        if spec["options"]:
+        if spec["kind"] == "pattern":
+            assert driver.set(spec["key"], ["H", "L", "X", "H"]) == ["H", "L", "X", "H"]
+        elif spec["kind"] == "int":
+            assert driver.set(spec["key"], spec["high"] * 2) == spec["high"]
+        elif spec["options"]:
             for option in spec["options"]:
                 assert driver.set(spec["key"], option["value"]) == option["value"], spec["key"]
         else:
@@ -32,6 +36,22 @@ def test_every_setting_survives_a_round_trip(bench):
         driver.set("ch1.coupling", "DC; :STOP")
     with pytest.raises(ValueError):
         driver.set("ch1.offset", float("nan"))
+
+
+def test_a_missing_option_does_not_end_the_connection(bench):
+    scope, driver = bench
+    del scope.s[":TRIGGER:RUNT:WLOWER"]  # the simulator then hangs up, as a scope would stay silent
+    driver.set("trig.runt.when", "GRE")
+    driver.set("trig.mode", "RUNT")
+    driver.refresh_group("trig")
+    assert driver.missing == {"trig.runt.lower"} and driver.state["trig.runt.high"] == 2
+
+
+def test_trigger_channels_share_the_memory(bench):
+    _, driver = bench
+    driver.set("trig.mode", "SPI")
+    driver.refresh_group("trig")
+    assert driver.active_channels() == {1, 2, 3}
 
 
 def test_long_memory_is_read_in_pieces(bench):

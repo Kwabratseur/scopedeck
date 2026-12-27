@@ -48,6 +48,77 @@ def _startup(t):
     return (t >= 0) * 5.0 * (1 - np.exp(-p / 0.0025) * (np.cos(TAU * 180 * p) + 0.35 * np.sin(TAU * 180 * p)))
 
 
+def uart_bits(data, bits=8, parity="none"):
+    """Line levels for bytes, one per bit."""
+    out = []
+    for byte in data:
+        row = [byte >> i & 1 for i in range(bits)]
+        check = [] if parity == "none" else [(sum(row) + (parity == "odd")) % 2]
+        out += [0, *row, *check, 1]
+    return out
+
+
+def i2c_bits(transfers):
+    """(SCL, SDA) levels, four per clock, for transfers (address, reading, bytes) with a repeated start between."""
+    scl, sda = [1] * 40, [1] * 40
+
+    def put(clock, data):
+        scl.extend(clock)
+        sda.extend(data)
+
+    for number, (address, reading, data) in enumerate(transfers):
+        if number:
+            put((0, 0, 1, 1), (0, 1, 1, 1))
+        put((1, 1, 0, 0), (0, 0, 0, 0))
+        for i, byte in enumerate([address << 1 | reading, *data]):
+            answer = int(reading and i == len(data))  # the last byte read is not acknowledged
+            for bit in [byte >> k & 1 for k in range(7, -1, -1)] + [answer]:
+                put((0, 1, 1, 0), (bit,) * 4)
+    put((0, 1, 1, 1), (0, 0, 1, 1))
+    return scl + [1] * 40, sda + [1] * 40
+
+
+def spi_bits(out, back):
+    """(clock, MOSI, MISO, chip select) levels, two per clock, for groups of bytes. Mode 0."""
+    lines = [[0] * 30, [0] * 30, [0] * 30, [1] * 30]
+
+    def put(*levels):
+        for line, level in zip(lines, levels):
+            line.extend(level)
+
+    for sent, received in zip(out, back):
+        put((0, 0), (0, 0), (0, 0), (0, 0))
+        for a, b in zip(sent, received):
+            for k in range(7, -1, -1):
+                put((0, 1), (a >> k & 1,) * 2, (b >> k & 1,) * 2, (0, 0))
+        put((0, 0), (0, 0), (0, 0), (0, 0))
+        put((0,) * 30, (0,) * 30, (0,) * 30, (1,) * 30)
+    return lines
+
+
+def _digital(levels, rate, start, volts=3.3):
+    """A line that repeats these levels, with edges that are not perfectly steep."""
+    levels = np.asarray(levels, float)
+
+    def func(t):
+        x = (t - start) * rate
+        i = np.floor(x).astype(np.int64)
+        now, before = levels[i % levels.size], levels[(i - 1) % levels.size]
+        return volts * (before + (now - before) * np.clip((x - i) * 12, 0, 1))
+
+    return func
+
+
+_UART = _digital([1] * 30 + uart_bits(b"ScopeDeck says hello\r\n") + [1] * 60, 9600, -30 / 9600)
+_SCL, _SDA = (_digital(v, 400e3, -40 / 400e3) for v in i2c_bits([(0x48, False, [0x01]), (0x48, True, [0x0C, 0x80])]))
+_CLK, _MOSI, _MISO, _CS = (_digital(v, 2e6, -30 / 2e6) for v in spi_bits(
+    [[0x9F, 0, 0, 0], [0x03, 0x10, 0x00]], [[0xFF, 0xEF, 0x40, 0x18], [0xFF, 0xFF, 0xFF]]))
+
+
+def _pwm(t):
+    return 12 * (((t * 20e3) % 1) < 0.5 + 0.35 * np.sin(TAU * 50 * t))
+
+
 SCENES = {
     # per scene: channel -> function of time giving amperes or volts at the probe tip
     "bench": {1: lambda t: _mains(t, 0.012) + 0.002 * np.sin(TAU * 150 * t),
@@ -59,8 +130,43 @@ SCENES = {
     "inrush": {1: _inrush},
     "ripple": {1: _ripple},
     "startup": {1: _startup},
+    "uart": {1: _UART},
+    "i2c": {1: _SCL, 2: _SDA},
+    "spi": {1: _CLK, 2: _MOSI, 3: _MISO, 4: _CS},
+    "mains": {1: lambda t: _mains(t, 230) + _mains(5 * t, 4), 2: lambda t: _mains(t, 2.1, -0.6) + _mains(3 * t, 0.7, -1.2)},
+    "pwm": {1: _pwm},
     "nothing": {},
     "known-current": {1: lambda t: np.full_like(t, 0.0333)},
+}
+
+
+# What the simulator offers in the interface: name and the settings that show it well.
+_LOGIC = {"scale": 2.0, "unit": "VOLT"}
+DEMOS = {
+    "bench": ("Leakage and a square wave", 5e-3, {1: {"scale": 0.02, "unit": "AMP"}, 2: {"scale": 1.0, "unit": "VOLT"}}),
+    "mains": ("Mains voltage and current", 5e-3, {1: {"scale": 100.0, "unit": "VOLT"}, 2: {"scale": 2.0, "unit": "AMP"}}),
+    "pwm": ("PWM motor signal", 2e-3, {1: {"scale": 5.0, "unit": "VOLT"}}),
+    "uart": ("UART, 9600 baud", 2e-3, {1: _LOGIC}),
+    "i2c": ("I²C temperature sensor", 5e-5, {1: {**_LOGIC, "offset": 2.0}, 2: {**_LOGIC, "offset": -6.0}}),
+    "spi": ("SPI flash memory", 5e-6, {n: {**_LOGIC, "offset": o} for n, o in zip((1, 2, 3, 4), (4.0, 0.0, -4.0, -8.0))}),
+}
+
+# Trigger details as the programming guide gives them after a reset.
+_TRIGGERS = {
+    "PULSE": "SOURCE CHAN1 WHEN PGR WIDTH 1e-6 UWIDTH 2e-6 LWIDTH 1e-6 LEVEL 0",
+    "SLOPE": "SOURCE CHAN1 WHEN PGR TIME 1e-6 TUPPER 2e-6 TLOWER 1e-6 WINDOW TA ALEVEL 2 BLEVEL 0",
+    "VIDEO": "SOURCE CHAN1 POLARITY POS MODE ALIN LINE 1 STANDARD NTSC LEVEL 0",
+    "PATTERN": "PATTERN X,X,X,X",
+    "DURATION": "SOURCE CHAN1 TYPE X,X,X,X WHEN GRE TUPPER 2e-6 TLOWER 1e-6",
+    "TIMEOUT": "SOURCE CHAN1 SLOPE POS TIME 1.6e-8",
+    "RUNT": "SOURCE CHAN1 POLARITY POS WHEN NONE WUPPER 2e-6 WLOWER 1e-6 ALEVEL 2 BLEVEL 0",
+    "WINDOWS": "SOURCE CHAN1 SLOPE POS POSITION ENTER TIME 1e-6 ALEVEL 2 BLEVEL 0",
+    "DELAY": "SA CHAN1 SLOPA POS SB CHAN2 SLOPB POS TYPE GRE TUPPER 2e-6 TLOWER 1e-6",
+    "SHOLD": "DSRC CHAN1 CSRC CHAN2 SLOPE POS PATTERN H TYPE SET STIME 1e-6 HTIME 1e-6",
+    "NEDGE": "SOURCE CHAN1 SLOPE POS IDLE 1e-6 EDGE 2 LEVEL 0",
+    "RS232": "SOURCE CHAN1 WHEN STAR PARITY NONE STOP 1 DATA 90 WIDTH 8 BAUD 9600 BUSER 9600 LEVEL 0",
+    "IIC": "SCL CHAN1 SDA CHAN2 WHEN STAR AWIDTH 7 ADDRESS 1 DIRECTION READ DATA 82 CLEVEL 0 DLEVEL 0",
+    "SPI": "SCL CHAN1 SDA CHAN2 CS CHAN3 WHEN CS WIDTH 8 DATA 82 TIMEOUT 1e-6 SLOPE POS CLEVEL 0 DLEVEL 0 SLEVEL 0 MODE LOW",
 }
 
 
@@ -84,7 +190,11 @@ class SimScope:
             ":DISP:TYPE": "VECT", ":DISP:GRAD:TIME": "MIN", ":DISP:WBR": "50",
             ":WAV:SOUR": "CHAN1", ":WAV:MODE": "NORM", ":WAV:FORM": "BYTE", ":WAV:STAR": "1", ":WAV:STOP": "1200",
         }
+        for head, text in _TRIGGERS.items():
+            words = text.split()
+            self.s.update({f":TRIGGER:{head}:{k}": v for k, v in zip(words[::2], words[1::2])})
         for n in range(1, 5):
+            self.s[f":TRIGGER:PATTERN:LEVEL CHAN{n}"] = "0"
             c = f":CHAN{n}:"
             self.s.update({c + "DISP": "1" if n < 3 else "0", c + "SCAL": "2e-2" if n == 1 else "1", c + "OFFS": "0",
                            c + "COUP": "DC", c + "BWL": "OFF", c + "PROB": "10", c + "UNIT": "AMP" if n == 1 else "VOLT",
@@ -171,8 +281,8 @@ class SimScope:
             return b"RIGOL TECHNOLOGIES,DS1054Z,SIMULATED,00.04.05.SIM\n"
         if line.startswith(":DISP:DATA?"):
             return self._block(_png(800, 480, (12, 40, 48)))
-        if line.endswith("?"):
-            key = line[:-1]
+        if "?" in line:
+            key = line.replace("?", "")
             if key == ":TRIG:STAT":
                 return self._status().encode() + b"\n"
             if key == ":ACQ:SRAT":
@@ -196,6 +306,9 @@ class SimScope:
             pass
         else:
             key, _, value = line.partition(" ")
+            if key == ":TRIGGER:PATTERN:LEVEL":
+                channel, _, value = value.partition(",")
+                key += " " + channel
             if key not in self.s:
                 raise KeyError(f"simulator does not know {line!r}")
             if key.endswith(":PROB"):  # like the real scope, V/div follows the ratio

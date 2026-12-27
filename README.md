@@ -1,12 +1,13 @@
 # ScopeDeck
 
-A clear front panel for the Rigol DS1054Z and its DS1000Z/MSO1000Z relatives, plus test sequences that set up
-the scope, guide you, record and judge the result.
+A clear front panel for the Rigol DS1054Z and its DS1000Z/MSO1000Z relatives. It reads the scope's full memory to zoom,
+measure and decode, and runs test sequences that set up the scope, guide you, record and judge the result.
 
 ![The scope view](docs/images/scope.png)
 
-> **Status: early version.** Connecting, the live view and the settings have been tried on a real DS1054Z. Test sequences
-> have so far only been run on a simulated scope. Please report what does and does not work on your hardware.
+> **Status: early version.** Connecting, the live view and the settings of 0.1 have been tried on a real DS1054Z. Reading the
+> memory, the trigger types other than edge, and the test sequences have so far only been run on the simulated scope.
+> Please report what does and does not work on your hardware.
 
 ## Why
 
@@ -17,6 +18,27 @@ The DS1054Z can do a lot, but its functions are spread over menus. ScopeDeck put
 - **Find a setting** (Ctrl K) goes straight to a function. Type `noise`, `20 MHz` or `inrush`.
 - Drag a trace, the trigger level or the background. Scroll to change the time per division.
 - Choose a probe by name, and the scope reads in volts or amperes.
+
+## Recordings
+
+![A recording with a maths channel and its spectrum](docs/images/recording.png)
+
+The live screen shows 1200 points. **Read memory** fetches every sample, up to 24 million, and opens them in the recording
+view. There you scroll to zoom, drag to move, and save the part you see as a table. A saved recording can be opened later,
+also without a scope.
+
+## Analysis
+
+These functions work on the live screen and on a recording, on channels, maths channels and references:
+
+- **Measure**: 35 measurements, such as RMS over whole periods, rise time, duty cycle, jitter and phase. Each shows its lowest,
+  highest and mean value and a trend. You can limit them to the part between the cursors.
+- **Spectrum**: with a list of the highest lines, four windows, averaging, and a linear or logarithmic axis.
+- **Maths**: four formulas, such as `ch1 * ch2` or `rms(ch1, 20m)`, with units worked out for you.
+- **References**: keep a trace to compare with. They are still there after a restart.
+- **Decode**: UART (finds the bit rate itself), I²C and SPI, as hex, text, decimal or binary, and as a table.
+
+All 15 trigger types of the scope can be set, from pulse width to an I²C address.
 
 The layout idea of cards with live values comes from [OOS](https://github.com/dekajoule/oos), the open firmware for
 Rigol's newer DHO scopes. How to read the scope's memory and convert it to volts was learned from
@@ -86,8 +108,10 @@ The exit code is 0 when the test passes or needs attention, 1 when it fails and 
 ## Limits
 
 - Network only; USB is not supported yet.
-- Trigger types other than edge can be selected, but their details must be set on the scope.
-- Protocol decoding and maths channels stay on the scope itself.
+- For the timeout, delay, duration and setup/hold triggers you set the level on the scope, because Rigol's programming guide
+  lists no command for it. The digital channels of an MSO are not shown.
+- The live screen comes over the network, so it is slower than the screen of the scope itself.
+- Decoders need about three points per bit. The live screen often has fewer; a recording has enough.
 - The stated uncertainty adds the data sheet errors of probe and scope. It leaves out noise, temperature drift and
   the position of the wire in the clamp.
 
@@ -100,9 +124,10 @@ python packaging/build.py
 ```
 
 `scopedeck/ds1000z.py` describes every control in one table, from which the interface and the search are built.
-Another scope needs a class with the same methods. `scopedeck/sim.py` is the simulated scope.
+Another scope needs a class with the same methods. `scopedeck/sim.py` is the simulated scope. The measurements in `meters.py`,
+the formulas in `maths.py` and the decoders in `decode.py` are tables too: add a function, and it appears in the app.
 
-Pushing a tag such as `v0.1.0` builds all packages and puts them in a draft release.
+Pushing a tag such as `v0.2.0` builds all packages and puts them in a draft release.
 
 ## Licence
 

@@ -12,22 +12,27 @@
   <button id="lamp" class="lamp" title="Start or stop (space)"><i></i><span>Not connected</span></button>
   <nav aria-label="View">
     <button data-view="scope" aria-pressed="true">Scope</button>
+    <button data-view="rec" aria-pressed="false">Recording</button>
     <button data-view="tests" aria-pressed="false">Tests</button>
   </nav>
   <button id="find" class="find"><span>Find a setting or test</span><kbd>Ctrl K</kbd></button>
   <button id="link" class="linkbtn">Connect</button>
+  <button id="help">Help</button>
 </header>
 
 <main id="scope" class="scope">
   <section class="stage">
     <div class="tools">
-      <span id="acqline"></span>
-      <span class="grow"></span>
+      <div class="seg" id="analysis" role="group" aria-label="Analysis"></div>
       <button id="cursors" aria-pressed="false">Cursors</button>
+      <span id="acqline" class="soft grow"></span>
+      <select id="demo" aria-label="Simulated signal" hidden></select>
+      <button id="read">Read memory</button>
+      <button id="table">Save table</button>
       <button id="shot">Save screen</button>
-      <button id="help">Shortcuts</button>
     </div>
     <div class="glass"><canvas id="screen" tabindex="0" aria-label="Oscilloscope screen"></canvas><div id="blank" class="blank"></div></div>
+    <div class="glass spec" id="specbox" hidden><canvas id="spec" aria-label="Spectrum"></canvas></div>
     <div id="strip" class="strip" aria-live="off"></div>
   </section>
   <aside id="panel" class="panel" aria-label="Settings"></aside>
@@ -43,7 +48,9 @@
 <dialog id="palette" class="palette" aria-label="Find"><input id="q" type="search" placeholder="Type what you want to do, such as noise, 20 MHz or inrush" autocomplete="off" spellcheck="false"><ul id="hits"></ul></dialog>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
+<script src="core.js"></script>
 <script src="plot.js"></script>
+<script src="analysis.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

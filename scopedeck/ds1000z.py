@@ -39,9 +39,12 @@ def _opt(*pairs):
     return [{"value": value, "label": label} for value, label in pairs]
 
 
-def _s(key, group, label, cmd, kind, words="", options=None, unit="", low=None, high=None, hint=""):
+def _s(key, group, label, cmd, kind, words="", options=None, unit="", low=None, high=None, hint="",
+       when=None, of=None, arg=""):
+    """when: {key: values} for which the scope uses this setting. of: the setting that names the channel whose
+    unit it has. arg: a fixed first argument of the command."""
     return dict(key=key, group=group, label=label, cmd=cmd, kind=kind, words=words,
-                options=options, unit=unit, low=low, high=high, hint=hint)
+                options=options, unit=unit, low=low, high=high, hint=hint, when=when or {}, of=of, arg=arg)
 
 
 CHANNEL = [
@@ -60,6 +63,148 @@ CHANNEL = [
     ("invert", "Invert", "INV", "bool", "flip negative upside down", None, "", None, None, ""),
 ]
 
+_SOURCES = _opt(*[(f"CHAN{n}", f"CH{n}") for n in range(1, 5)])
+_EDGE = _opt(("POS", "Rising"), ("NEG", "Falling"))
+_EITHER = _EDGE + _opt(("RFAL", "Either"))
+_POLARITY = _opt(("POS", "Positive"), ("NEG", "Negative"))
+_PULSES = _opt(("PGR", "Positive, longer than"), ("PLES", "Positive, shorter than"), ("PGL", "Positive, between"),
+               ("NGR", "Negative, longer than"), ("NLES", "Negative, shorter than"), ("NGL", "Negative, between"))
+_SLOPES = _opt(("PGR", "Rising, slower than"), ("PLES", "Rising, faster than"), ("PGL", "Rising, between"),
+               ("NGR", "Falling, slower than"), ("NLES", "Falling, faster than"), ("NGL", "Falling, between"))
+_LIMITS = _opt(("GRE", "Longer than"), ("LESS", "Shorter than"), ("GLES", "Between"))
+_BAUD = (2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000)
+_KNOB = "Set the level with the trigger knob on the scope: the programming guide lists no command for it."
+
+
+def _trigger(mode, name, head, *rows):
+    """The settings of one trigger type. A row is (key, label, command, kind, extra fields)."""
+    out = []
+    for key, label, cmd, kind, extra in rows:
+        extra = dict(extra)
+        when = {"trig.mode": [mode], **{f"trig.{name}.{k}": v for k, v in extra.pop("when", {}).items()}}
+        if "of" in extra and not extra["of"].startswith("CHAN"):
+            extra["of"] = f"trig.{name}.{extra['of']}"
+        if kind == "time":
+            kind, extra = "float", {"unit": "s", "low": 8e-9, "high": 10, **extra}
+        out.append(_s(f"trig.{name}.{key}", "trig", label, f":TRIGGER:{head}:{cmd}", kind,
+                      extra.pop("words", ""), when=when, **extra))
+    return out
+
+
+def _source(key="source", label="Source", cmd="SOURCE", **extra):
+    return (key, label, cmd, "choice", {"options": _SOURCES, "words": "channel", **extra})
+
+
+def _level(key="level", label="Level", cmd="LEVEL", of="source", **extra):
+    return (key, label, cmd, "float", {"of": of, "words": "threshold", **extra})
+
+
+_ONE = ["PGR", "PLES", "NGR", "NLES"]
+_TWO = ["PGL", "NGL"]
+TRIGGERS = [
+    *_trigger("PULS", "pulse", "PULSE", _source(),
+              ("when", "Trigger on a pulse", "WHEN", "choice", {"options": _PULSES, "words": "glitch spike width longer shorter"}),
+              ("width", "Width", "WIDTH", "time", {"when": {"when": _ONE}}),
+              ("lower", "Shortest", "LWIDTH", "time", {"when": {"when": _TWO}}),
+              ("upper", "Longest", "UWIDTH", "time", {"when": {"when": _TWO}, "low": 16e-9}), _level()),
+    *_trigger("RUNT", "runt", "RUNT", _source(),
+              ("polarity", "Pulse", "POLARITY", "choice", {"options": _POLARITY, "words": "half incomplete logic error"}),
+              ("when", "Width", "WHEN", "choice", {"options": _opt(("NONE", "Any")) + _LIMITS}),
+              ("lower", "Longer than", "WLOWER", "time", {"when": {"when": ["GRE", "GLES"]}}),
+              ("upper", "Shorter than", "WUPPER", "time", {"when": {"when": ["LESS", "GLES"]}}),
+              _level("high", "High level", "ALEVEL", hint="A runt passes one level and turns back before the other."),
+              _level("low", "Low level", "BLEVEL")),
+    *_trigger("WIND", "window", "WINDOWS", _source(),
+              ("slope", "Edge", "SLOPE", "choice", {"options": _EITHER}),
+              ("when", "Trigger when the signal", "POSITION", "choice",
+               {"options": _opt(("ENTER", "Enters"), ("EXIT", "Leaves"), ("TIM", "Stays inside")), "words": "range band tolerance"}),
+              ("time", "For at least", "TIME", "time", {"when": {"when": ["TIM"]}}),
+              _level("high", "High level", "ALEVEL"), _level("low", "Low level", "BLEVEL")),
+    *_trigger("NEDG", "nth", "NEDGE", _source(),
+              ("slope", "Edge", "SLOPE", "choice", {"options": _EDGE}),
+              ("idle", "After a rest of", "IDLE", "time", {"low": 16e-9, "words": "burst idle"}),
+              ("count", "Edge number", "EDGE", "int", {"low": 1, "high": 65535, "words": "burst count"}), _level()),
+    *_trigger("SLOP", "slope", "SLOPE", _source(),
+              ("when", "Trigger on a slope", "WHEN", "choice", {"options": _SLOPES, "words": "rise fall time slew"}),
+              ("time", "Time", "TIME", "time", {"when": {"when": _ONE}}),
+              ("lower", "Shortest", "TLOWER", "time", {"when": {"when": _TWO}}),
+              ("upper", "Longest", "TUPPER", "time", {"when": {"when": _TWO}, "low": 16e-9}),
+              _level("high", "High level", "ALEVEL", hint="The slope is timed between the two levels."),
+              _level("low", "Low level", "BLEVEL"),
+              ("knob", "Level knob moves", "WINDOW", "choice", {"options": _opt(("TA", "High"), ("TB", "Low"), ("TAB", "Both"))})),
+    *_trigger("VID", "video", "VIDEO", _source(),
+              ("polarity", "Sync", "POLARITY", "choice", {"options": _POLARITY}),
+              ("standard", "Standard", "STANDARD", "choice",
+               {"options": _opt(("PALS", "PAL/SECAM"), ("NTSC", "NTSC"), ("480P", "480p"), ("576P", "576p")), "words": "tv composite"}),
+              ("when", "Trigger on", "MODE", "choice",
+               {"options": _opt(("ALIN", "All lines"), ("LINE", "One line"), ("ODDF", "Odd field"), ("EVEN", "Even field"))}),
+              ("line", "Line", "LINE", "int", {"low": 1, "high": 625, "when": {"when": ["LINE"]}}), _level()),
+    *_trigger("PATT", "pattern", "PATTERN",
+              ("pattern", "Channels must be", "PATTERN", "pattern",
+               {"options": _opt(("H", "High"), ("L", "Low"), ("R", "Rising"), ("F", "Falling"), ("X", "Any")),
+                "words": "logic and combination state"}),
+              *[_level(f"level{n}", f"Level CH{n}", of=f"CHAN{n}", arg=f"CHAN{n}") for n in range(1, 5)]),
+    *_trigger("DEL", "delay", "DELAY", _source("source", "From", "SA"),
+              ("slope", "Edge", "SLOPA", "choice", {"options": _EDGE}), _source("source2", "To", "SB"),
+              ("slope2", "Edge", "SLOPB", "choice", {"options": _EDGE}),
+              ("when", "The time between is", "TYPE", "choice", {"options": _LIMITS + _opt(("GOUT", "Outside"))}),
+              ("lower", "Shortest", "TLOWER", "time", {"when": {"when": ["GRE", "GLES", "GOUT"]}}),
+              ("upper", "Longest", "TUPPER", "time", {"when": {"when": ["LESS", "GLES", "GOUT"]}, "low": 16e-9, "hint": _KNOB})),
+    *_trigger("TIM", "timeout", "TIMEOUT", _source(),
+              ("slope", "Edge", "SLOPE", "choice", {"options": _EITHER}),
+              ("time", "No opposite edge for", "TIME", "time", {"low": 16e-9, "words": "stuck hang silence", "hint": _KNOB})),
+    *_trigger("DUR", "duration", "DURATION", _source(),
+              ("pattern", "Channels must be", "TYPE", "pattern",
+               {"options": _opt(("H", "High"), ("L", "Low"), ("X", "Any")), "words": "logic state"}),
+              ("when", "And stay so", "WHEN", "choice", {"options": _LIMITS}),
+              ("lower", "Longer than", "TLOWER", "time", {"when": {"when": ["GRE", "GLES"]}}),
+              ("upper", "Shorter than", "TUPPER", "time", {"when": {"when": ["LESS", "GLES"]}, "hint": _KNOB})),
+    *_trigger("SHOL", "hold", "SHOLD", _source("data", "Data", "DSRC"), _source("clock", "Clock", "CSRC"),
+              ("slope", "Clock edge", "SLOPE", "choice", {"options": _EDGE}),
+              ("pattern", "Data is", "PATTERN", "choice", {"options": _opt(("H", "High"), ("L", "Low"))}),
+              ("when", "Too short is the", "TYPE", "choice",
+               {"options": _opt(("SET", "Setup time"), ("HOL", "Hold time"), ("SETHOL", "Either")), "words": "violation"}),
+              ("setup", "Setup time", "STIME", "time", {"high": 1, "when": {"when": ["SET", "SETHOL"]}}),
+              ("hold", "Hold time", "HTIME", "time", {"high": 1, "when": {"when": ["HOL", "SETHOL"]}, "hint": _KNOB})),
+    *_trigger("RS232", "uart", "RS232", _source(),
+              ("when", "Trigger on", "WHEN", "choice",
+               {"options": _opt(("STAR", "Start"), ("DATA", "Data"), ("PAR", "Parity error"), ("ERR", "Frame error")),
+                "words": "serial tx rx"}),
+              ("data", "Data", "DATA", "int", {"unit": "hex", "low": 0, "high": 255, "when": {"when": ["DATA"]}}),
+              ("baud", "Bit rate", "BAUD", "choice",
+               {"options": _opt(*[(str(b), str(b)) for b in _BAUD], ("USER", "Other"))}),
+              ("other", "Other bit rate", "BUSER", "int", {"low": 110, "high": 20000000, "unit": "baud", "when": {"baud": ["USER"]}}),
+              ("bits", "Data bits", "WIDTH", "choice", {"options": _opt(*[(b, b) for b in "5678"])}),
+              ("parity", "Parity", "PARITY", "choice",
+               {"options": _opt(("NONE", "None"), ("EVEN", "Even"), ("ODD", "Odd")), "when": {"when": ["ERR", "PAR"]}}),
+              ("stop", "Stop bits", "STOP", "choice", {"options": _opt(("1", "1"), ("2", "2")), "when": {"when": ["ERR"]}}), _level()),
+    *_trigger("IIC", "i2c", "IIC", _source("clock", "Clock (SCL)", "SCL"), _source("data", "Data (SDA)", "SDA"),
+              ("when", "Trigger on", "WHEN", "choice",
+               {"options": _opt(("STAR", "Start"), ("REST", "Repeated start"), ("STOP", "Stop"), ("NACK", "No answer"),
+                                ("ADDR", "Address"), ("DATA", "Data"), ("ADAT", "Address and data")), "words": "i2c twi"}),
+              ("bits", "Address bits", "AWIDTH", "choice",
+               {"options": _opt(("7", "7"), ("8", "8"), ("10", "10")), "when": {"when": ["ADDR", "ADAT"]}}),
+              ("address", "Address", "ADDRESS", "int", {"unit": "hex", "low": 0, "high": 1023, "when": {"when": ["ADDR", "ADAT"]}}),
+              ("direction", "Direction", "DIRECTION", "choice",
+               {"options": _opt(("READ", "Read"), ("WRIT", "Write"), ("RWR", "Either")),
+                "when": {"when": ["ADDR", "ADAT"], "bits": ["7", "10"]}}),
+              ("value", "Data", "DATA", "int", {"unit": "hex", "low": 0, "high": 2 ** 40 - 1, "when": {"when": ["DATA", "ADAT"]}}),
+              _level("level", "Clock level", "CLEVEL", of="clock"), _level("level2", "Data level", "DLEVEL", of="data")),
+    *_trigger("SPI", "spi", "SPI", _source("clock", "Clock", "SCL"), _source("data", "Data", "SDA"),
+              ("slope", "Data is read at", "SLOPE", "choice", {"options": _EDGE}),
+              ("when", "A message starts", "WHEN", "choice",
+               {"options": _opt(("CS", "With chip select"), ("TIM", "After a pause")), "words": "mosi miso"}),
+              _source("select", "Chip select", "CS", when={"when": ["CS"]}),
+              ("active", "Chip select is active", "MODE", "choice",
+               {"options": _opt(("LOW", "Low"), ("HIGH", "High")), "when": {"when": ["CS"]}}),
+              ("pause", "Pause", "TIMEOUT", "time", {"low": 100e-9, "high": 1, "when": {"when": ["TIM"]}}),
+              ("bits", "Bits", "WIDTH", "int", {"low": 4, "high": 32}),
+              ("value", "Data", "DATA", "int", {"unit": "hex", "low": 0, "high": 2 ** 32 - 1}),
+              _level("level", "Clock level", "CLEVEL", of="clock"), _level("level2", "Data level", "DLEVEL", of="data"),
+              _level("level3", "Chip select level", "SLEVEL", of="select", when={"when": ["CS"]})),
+]
+_EDGE_ONLY = {"trig.mode": ["EDGE"]}
+
 SETTINGS = [
     _s(f"ch{n}.{k}", f"ch{n}", label, f":CHAN{n}:{cmd}", kind, words, options, unit, low, high, hint)
     for n in range(1, 5)
@@ -72,13 +217,13 @@ SETTINGS = [
     _s("trig.mode", "trig", "Type", ":TRIG:MODE", "choice", "edge pulse runt serial i2c spi uart trigger type",
        _opt(("EDGE", "Edge"), ("PULS", "Pulse"), ("RUNT", "Runt"), ("WIND", "Window"), ("NEDG", "Nth edge"),
             ("SLOP", "Slope"), ("VID", "Video"), ("PATT", "Pattern"), ("DEL", "Delay"), ("TIM", "Timeout"),
-            ("DUR", "Duration"), ("SHOL", "Setup/hold"), ("RS232", "RS232"), ("IIC", "I²C"), ("SPI", "SPI")),
-       hint="The fields below belong to the edge trigger. Set up other types on the scope itself."),
+            ("DUR", "Duration"), ("SHOL", "Setup/hold"), ("RS232", "UART"), ("IIC", "I²C"), ("SPI", "SPI"))),
     _s("trig.source", "trig", "Source", ":TRIG:EDG:SOUR", "choice", "channel mains line trigger source",
-       _opt(("CHAN1", "CH1"), ("CHAN2", "CH2"), ("CHAN3", "CH3"), ("CHAN4", "CH4"), ("AC", "Mains"))),
+       _opt(("CHAN1", "CH1"), ("CHAN2", "CH2"), ("CHAN3", "CH3"), ("CHAN4", "CH4"), ("AC", "Mains")), when=_EDGE_ONLY),
     _s("trig.slope", "trig", "Edge", ":TRIG:EDG:SLOP", "choice", "rising falling either slope direction",
-       _opt(("POS", "Rising"), ("NEG", "Falling"), ("RFAL", "Either"))),
-    _s("trig.level", "trig", "Level", ":TRIG:EDG:LEV", "float", "threshold trigger level"),
+       _EITHER, when=_EDGE_ONLY),
+    _s("trig.level", "trig", "Level", ":TRIG:EDG:LEV", "float", "threshold trigger level", when=_EDGE_ONLY, of="trig.source"),
+    *TRIGGERS,
     _s("trig.sweep", "trig", "Sweep", ":TRIG:SWE", "choice", "auto normal single sweep wait",
        _opt(("AUTO", "Auto"), ("NORM", "Normal"), ("SING", "Single")),
        hint="Auto keeps drawing without a trigger. Normal waits for one."),
@@ -123,6 +268,7 @@ class DS1000Z:
         parts = self.idn.split(",")
         self.model, self.serial, self.firmware = parts[1], parts[2], parts[3]
         self.state = {}
+        self.missing = set()  # settings this scope did not answer, for example an option it lacks
         self._turn = 0
 
     # -- settings -----------------------------------------------------------
@@ -134,8 +280,10 @@ class DS1000Z:
             return text.strip().upper() in ("1", "ON")
         if kind in ("float", "vscale", "tscale", "ratio"):
             return float(text)
-        if kind == "intchoice":
+        if kind in ("intchoice", "int"):
             return int(float(text))
+        if kind == "pattern":  # an MSO adds its digital inputs
+            return [part.strip().upper() for part in text.split(",")][:4]
         if kind == "memory":
             return "AUTO" if text.upper().startswith("AUTO") else int(float(text))
         if spec["key"] == "disp.persist":
@@ -150,6 +298,8 @@ class DS1000Z:
             return "1" if value else "0"
         if kind == "memory" and str(value).upper() == "AUTO":
             return "AUTO"
+        if kind == "int":
+            return str(int(min(max(float(value), spec["low"]), spec["high"])))
         if kind in ("memory", "intchoice"):
             return str(int(value))
         if kind in ("float", "vscale", "tscale", "ratio"):
@@ -160,13 +310,17 @@ class DS1000Z:
                 number = min(max(number, spec["low"]), spec["high"])
             return f"{number:.9g}"
         allowed = [o["value"] for o in spec["options"]]
+        if kind == "pattern":
+            if not isinstance(value, list) or len(value) != 4 or any(v not in allowed for v in value):
+                raise ValueError(f"{spec['label']} needs four of {', '.join(allowed)}")
+            return ",".join(value)
         if value not in allowed:
             raise ValueError(f"{spec['label']} must be one of {', '.join(map(str, allowed))}")
         return str(value)
 
     def get(self, key):
         spec = BY_KEY[key]
-        value = self._parse(spec, self.link.query(spec["cmd"] + "?"))
+        value = self._parse(spec, self.link.query(spec["cmd"] + "?" + (" " + spec["arg"] if spec["arg"] else "")))
         self.state[key] = value
         return value
 
@@ -175,15 +329,31 @@ class DS1000Z:
             raise ValueError(f"Unknown setting: {key}")
         spec = BY_KEY[key]
         with self.link.lock:
-            self.link.write(f"{spec['cmd']} {self._format(spec, value)}")
+            first = spec["arg"] + "," if spec["arg"] else ""
+            self.link.write(f"{spec['cmd']} {first}{self._format(spec, value)}")
             time.sleep(0.02)
             return self.get(key) if readback else value
+
+    def in_use(self, spec):
+        """Whether the scope uses this setting now. The other trigger types stay as they are."""
+        return all(self.state.get(key) in values for key, values in spec["when"].items())
+
+    def _try(self, spec):
+        """Read a setting. A detail this scope does not know must not end the connection."""
+        try:
+            self.get(spec["key"])
+        except (LinkError, ValueError):
+            if not spec["when"]:
+                raise
+            self.link.query("*IDN?")  # raises when the scope itself is gone
+            self.missing.add(spec["key"])
+            self.state.pop(spec["key"], None)
 
     def refresh_group(self, group):
         with self.link.lock:
             for spec in SETTINGS:
-                if spec["group"] == group:
-                    self.get(spec["key"])
+                if spec["group"] == group and self.in_use(spec) and spec["key"] not in self.missing:
+                    self._try(spec)
             if group == "acq":
                 self.state["acq.rate"] = float(self.link.query(":ACQ:SRAT?"))
 
@@ -200,9 +370,10 @@ class DS1000Z:
     def active_channels(self):
         """Channels that share the memory and the sample rate. The trigger source counts too."""
         active = {n for n in self.channels if self.state.get(f"ch{n}.on")}
-        source = str(self.state.get("trig.source", ""))
-        if source.startswith("CHAN"):
-            active.add(int(source[4:]))
+        for spec in SETTINGS:
+            source = self.state.get(spec["key"])
+            if spec["group"] == "trig" and str(source).startswith("CHAN") and self.in_use(spec):
+                active.add(int(source[4:]))
         return active
 
     # -- control ------------------------------------------------------------
@@ -214,6 +385,18 @@ class DS1000Z:
 
     def status(self):
         return self.link.query(":TRIG:STAT?").upper()
+
+    def wait_for_stop(self, cancelled=lambda: False, poll=0.05):
+        """After :SINGle the scope may report STOP for a moment before it is armed."""
+        begin, seen = time.monotonic(), False
+        while True:
+            if cancelled():
+                raise InterruptedError
+            if self.status() != "STOP":
+                seen = True
+            elif seen or time.monotonic() - begin > 1.5:
+                return
+            time.sleep(poll)
 
     # -- data ---------------------------------------------------------------
 
@@ -233,7 +416,9 @@ class DS1000Z:
             self.link.write(":WAV:STOP 1200")
             pre = self._preamble()
             data = self.link.query_block(":WAV:DATA?")
-        return dict(codes=list(data), dt=pre["dt"], t0=pre["t0"], yinc=pre["yinc"], zero=pre["yorig"] + pre["yref"])
+        ratio = self.state.get(f"ch{channel}.ratio", 1.0)
+        return Capture(pre["t0"], pre["dt"], {f"ch{channel}": Trace(
+            np.frombuffer(data, dtype=np.uint8), pre["yinc"] / ratio, pre["yorig"] + pre["yref"])})
 
     CHUNK = 250_000  # most the scope returns per request in BYTE format
 

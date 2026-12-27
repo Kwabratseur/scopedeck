@@ -1,97 +1,77 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 "use strict";
-const $ = id => document.getElementById(id);
-const S = { hello: null, conn: null, state: {}, traces: {}, status: "", memory: [], view: "scope", sel: "ch1", pending: 0,
-  cursors: null, test: null, forms: {}, run: null, result: null, graphs: [] };
-const CH = [1, 2, 3, 4];
-const colour = n => `var(--c${n})`;
-
-/* el("div.note.pass", {onclick}, "text", node, ...) */
-function el(tag, props, ...kids) {
-  const [name, ...classes] = tag.split(".");
-  const node = document.createElement(name);
-  if (classes.length) node.className = classes.join(" ");
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === null || v === undefined) continue;
-    if (k.startsWith("on")) node[k] = v;
-    else if (k === "style") node.style.cssText = v;
-    else if (k in node && !k.startsWith("aria") && k !== "list") node[k] = v;
-    else node.setAttribute(k, v);
-  }
-  node.append(...kids.flat(Infinity).filter(k => k !== null && k !== undefined && k !== false));
-  return node;
-}
-
-let toastTimer;
-function toast(text) {
-  const box = $("toast"), open = document.querySelector("dialog[open]");
-  (open || document.body).append(box);
-  box.textContent = text; box.classList.add("on");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.remove("on"), 6000);
-}
-
-async function api(path, body) {
-  let res;
-  try {
-    res = await fetch("/api/" + path, body === undefined ? {} :
-      { method: "POST", headers: { "X-ScopeDeck": "1" }, body: body instanceof Blob ? body : JSON.stringify(body) });
-  } catch { throw Object.assign(new Error("ScopeDeck itself has stopped. Start it again."), { gone: true }); }
-  const data = await res.json().catch(() => ({ error: "Unexpected answer from ScopeDeck." }));
-  if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong."), { link: data.link });
-  return data;
-}
-const attempt = f => async (...a) => { try { return await f(...a); } catch (e) { toast(e.message); } };
 
 /* ---- settings ---------------------------------------------------------- */
 
 const spec = key => S.hello.settings.find(s => s.key === key);
 const GROUP = { ch1: "Channel 1", ch2: "Channel 2", ch3: "Channel 3", ch4: "Channel 4", time: "Time", trig: "Trigger", acq: "Acquisition", disp: "Scope display" };
-const unitOf = n => ({ VOLT: "V", AMP: "A", WATT: "W" })[S.state[`ch${n}.unit`]] ?? "";
-const trigChannel = () => Number((/^CHAN(\d)/.exec(S.state["trig.source"]) || [])[1]) || 0;
+const recorded = () => S.view === "rec";
+/* The recording view has the same keys as the scope, but they only change the drawing. */
+const now = () => recorded() ? S.rec?.state || {} : S.state;
+const frame = () => (recorded() ? S.rec?.frame : S.frame) || { traces: {}, problems: {}, refs: {}, measures: [], decoders: [] };
+const get = key => /^[mr]\d\./.test(key) ? S.extra[key] : now()[key];
+const unitOf = n => recorded() ? S.rec?.info.channels["ch" + n]?.unit ?? "" : ({ VOLT: "V", AMP: "A", WATT: "W" })[S.state[`ch${n}.unit`]] ?? "";
+const inUse = s => Object.entries(s.when).every(([k, v]) => v.includes(S.state[k])) && !S.missing.includes(s.key);
+const chanOf = v => Number((/^CHAN(\d)/.exec(v) || [])[1]) || 0;
+const levels = () => S.hello.settings.filter(s => s.group === "trig" && s.of && inUse(s)).map(s => ({ s, n: chanOf(S.state[s.of] ?? s.of) })).filter(l => l.n && S.state[l.s.key] !== undefined);
+const trigChannel = () => S.hello.settings.filter(s => s.group === "trig" && inUse(s)).map(s => chanOf(S.state[s.key])).find(Boolean) || 0;
 
 function unitFor(s) {
   if (s.unit === "/div") return unitOf(Number(s.group[2])) + "/div";
   if (s.key.endsWith(".offset") && s.group.startsWith("ch")) return unitOf(Number(s.group[2]));
-  if (s.key === "trig.level") return trigChannel() ? unitOf(trigChannel()) : "";
+  if (s.of) { const n = chanOf(S.state[s.of] ?? s.of); return n ? unitOf(n) : ""; }
   return s.unit;
 }
 function shown(key) {
-  const s = spec(key), v = S.state[key];
-  if (v === undefined) return "–";
+  const s = spec(key), v = get(key);
+  if (v === undefined || v === null) return "–";
   if (s.kind === "bool") return v ? "On" : "Off";
   if (s.kind === "memory") return v === "AUTO" ? "Auto" : points(v);
+  if (s.kind === "pattern") return v.join(" ");
+  if (s.kind === "int") return s.unit === "hex" ? "0x" + v.toString(16).toUpperCase().padStart(2, "0") : v + (s.unit ? " " + s.unit : "");
   if (s.options) return (s.options.find(o => o.value === v) || { label: String(v) }).label;
   if (s.kind === "ratio") return v + "×";
   if (s.unit === "s/div") return si(v, "s/div");
   return si(v, unitFor(s), 4);
 }
-const points = v => v >= 1e6 ? v / 1e6 + " Mpts" : v >= 1e3 ? v / 1e3 + " kpts" : v + " pts";
+const points = v => v >= 1e6 ? +(v / 1e6).toPrecision(4) + " Mpts" : v >= 1e3 ? +(v / 1e3).toPrecision(4) + " kpts" : v + " pts";
 
-const put = attempt(async (key, value) => {
+const putScope = attempt(async (key, value) => {
   S.state[key] = value; S.pending++; paint();
   try { Object.assign(S.state, (await api("set", { key, value })).state); }
   finally { S.pending--; paint(); }
 });
+function put(key, value) {
+  if (/^[mr]\d\./.test(key)) { S.extra[key] = value; return paint(true); }
+  if (!recorded()) return putScope(key, value);
+  if (key === "time.scale") return zoomRec(value, S.rec.state["time.offset"]);
+  if (key === "time.offset") return zoomRec(S.rec.state["time.scale"], value);
+  S.rec.state[key] = value; paint(true);
+}
 
-function ladder(key) {
-  if (key === "time.scale") return S.hello.time_steps;
-  return S.hello.volt_steps.map(v => v * S.state[key.replace("scale", "ratio")]);
+function nice(v, dir) {
+  const list = [1, 2, 5, 10, 20, 50, 100], e = 10 ** Math.floor(Math.log10(v) + 1e-9), i = list.findIndex(m => m * e >= v * 0.999);
+  if (dir < 0) return i > 0 ? list[i - 1] * e : 0.5 * e;
+  return list[i] * e > v * 1.001 ? list[i] * e : list[i + 1] * e;
 }
 /* dir > 0 zooms out: more volts or seconds per division. */
 function step(key, dir) {
-  const list = ladder(key), now = S.state[key];
-  let i = list.findIndex(v => v >= now * 0.999);
+  const v = get(key);
+  if (!(v > 0)) return;
+  if (recorded() || /^[mr]/.test(key)) return put(key, Number(nice(v, dir).toPrecision(6)));
+  const list = key === "time.scale" ? S.hello.time_steps : S.hello.volt_steps.map(x => x * S.state[key.replace("scale", "ratio")]);
+  let i = list.findIndex(x => x >= v * 0.999);
   if (i < 0) i = list.length - 1;
-  if (dir > 0 && Math.abs(list[i] - now) > now * 0.001) i--;
+  if (dir > 0 && Math.abs(list[i] - v) > v * 0.001) i--;
   const next = list[Math.min(list.length - 1, Math.max(0, i + dir))];
-  if (next !== now) put(key, Number(next.toPrecision(6)));
+  if (next !== v) put(key, Number(next.toPrecision(6)));
 }
 
 function numberInput(key) {
   const s = spec(key);
   const input = el("input", { value: shown(key), "data-key": key, inputMode: "text", onfocus: () => input.select() });
   const send = () => {
-    const v = parseSI(input.value);
+    const v = s.unit === "hex" && /^\s*[0-9a-f]+\s*$/i.test(input.value) ? parseInt(input.value, 16) : parseSI(input.value);
     if (v === null) { toast("Enter a number, for example 20m or 1.5"); input.value = shown(key); }
     else if (input.value !== shown(key)) put(key, v);
   };
@@ -99,22 +79,26 @@ function numberInput(key) {
   input.setAttribute("aria-label", s.label);
   return input;
 }
+const zoomRow = (key, input) => el("div.row", {}, el("button", { "data-key": key + "-", "aria-label": "Zoom in", onclick: () => step(key, -1) }, "−"), input,
+  el("button", { "data-key": key + "+", "aria-label": "Zoom out", onclick: () => step(key, 1) }, "+"));
 
 function control(key) {
-  const s = spec(key), v = S.state[key];
+  const s = spec(key), v = get(key);
   if (s.kind === "bool")
     return el("div.sw", { "data-field": key }, el("span", {}, s.label),
       el("button", { role: "switch", "aria-checked": String(!!v), "aria-label": s.label, "data-key": key, onclick: () => put(key, !v) }));
   let body;
-  if (s.kind === "vscale" || s.kind === "tscale")
-    body = el("div.row", {}, el("button", { "data-key": key + "-", "aria-label": "Zoom in", onclick: () => step(key, -1) }, "−"), numberInput(key),
-      el("button", { "data-key": key + "+", "aria-label": "Zoom out", onclick: () => step(key, 1) }, "+"));
+  if (s.kind === "vscale" || s.kind === "tscale") body = zoomRow(key, numberInput(key));
+  else if (s.kind === "int") body = numberInput(key);
+  else if (s.kind === "pattern")
+    body = CH.map(n => el("div.row", {}, el("span", { style: "flex:0 0 34px;align-self:center" }, "CH" + n), el("div.seg", { role: "group", "aria-label": `${s.label}, channel ${n}` }, s.options.map(o =>
+      el("button", { style: "padding-inline:5px", "aria-pressed": String(v?.[n - 1] === o.value), "data-key": key + n + o.value, onclick: () => put(key, (v || ["X", "X", "X", "X"]).map((x, i) => i === n - 1 ? o.value : x)) }, o.label)))));
   else if (s.kind === "float")
-    body = el("div.row", {}, numberInput(key), /offset|level/.test(key) &&
+    body = el("div.row", {}, numberInput(key), (/offset/.test(key) || s.of) &&
       el("button", { "data-key": key + "0", onclick: () => put(key, 0) }, "Zero"));
   else if (s.kind === "ratio" || s.kind === "memory" || s.options.length > 6) {
     const list = s.kind === "ratio" ? S.hello.ratios.map(r => ({ value: r, label: r + "×" }))
-      : s.kind === "memory" ? [{ value: "AUTO", label: "Auto" }, ...S.memory.map(m => ({ value: m, label: points(m) }))] : s.options;
+      : s.kind === "memory" ? [{ value: "AUTO", label: "Auto" }, ...S.memory.map(m => ({ value: m, label: points(m) }))] : [...s.options];
     if (!list.some(o => o.value === v)) list.push({ value: v, label: String(v) });
     body = el("select", { "data-key": key, "aria-label": s.label, onchange: e => put(key, list[e.target.selectedIndex].value) },
       list.map(o => el("option", { selected: o.value === v }, o.label)));
@@ -128,38 +112,51 @@ function control(key) {
 
 const act = attempt(async name => { await api("action", { name }); });
 const running = () => S.status && S.status !== "STOP";
+const choose = group => { S.sel = group; paint(true); };
+
+function card(group, title, value, detail, opt = {}) {
+  return el(`div.card${S.sel === group ? ".sel" : ""}${opt.off ? ".off" : ""}`, {},
+    opt.mark && el("i.mark", { style: "background:" + opt.mark }),
+    el("button.pick", { "data-key": "card" + group, "aria-pressed": String(S.sel === group), onclick: () => choose(group) },
+      el("span.t", {}, title), el("span.v", {}, value), el("span.d", {}, detail)), opt.foot);
+}
+const pair = key => el("div.pair", {}, el("button", { "aria-label": "Zoom in", "data-key": "d" + key + "-", onclick: () => step(key, -1) }, "−"),
+  el("button", { "aria-label": "Zoom out", "data-key": "d" + key + "+", onclick: () => step(key, 1) }, "+"));
 
 function paintDeck() {
-  const st = S.state, on = !!S.conn;
+  $("deck").classList.toggle("rec", recorded());
+  if (recorded()) return paintRecDeck();
+  $("deck").style.gridTemplateColumns = "";
+  const st = S.state, on = !!S.conn, val = v => on ? v : "–", det = v => on ? v : "";
   const cards = [el("div.runs", {},
     el("button.big", { disabled: !on, onclick: () => act(running() ? "stop" : "run"), "data-key": "run" }, running() ? "Stop" : "Run"),
     el("button.big", { disabled: !on, onclick: () => act("single"), "data-key": "single" }, "Single"),
     el("button", { disabled: !on, onclick: () => act("force"), "data-key": "force" }, "Force trigger"),
     el("button", { disabled: !on, onclick: () => act("auto"), "data-key": "auto", title: "Let the scope choose its settings" }, "Auto set"))];
-  const card = (group, title, value, detail, opt = {}) => el(`div.card${S.sel === group ? ".sel" : ""}${opt.off ? ".off" : ""}`, {},
-    opt.mark && el("i.mark", { style: "background:" + opt.mark }),
-    el("button.pick", { "data-key": "card" + group, "aria-pressed": String(S.sel === group), onclick: () => { S.sel = group; paint(true); } },
-      el("span.t", {}, title), el("span.v", {}, on ? value : "–"), el("span.d", {}, on ? detail : "")),
-    on && opt.foot);
-  const pair = key => el("div.pair", {}, el("button", { "aria-label": "Zoom in", "data-key": "d" + key + "-", onclick: () => step(key, -1) }, "−"),
-    el("button", { "aria-label": "Zoom out", "data-key": "d" + key + "+", onclick: () => step(key, 1) }, "+"));
   for (const n of CH) {
     const k = `ch${n}.`, shownNow = st[k + "on"];
     const probe = probeOf(n);
-    cards.push(card(`ch${n}`, `CH${n}`, shownNow ? shown(k + "scale") : "Off",
-      shownNow ? [shown(k + "coupling"), st[k + "bandwidth"] === "20M" && "20 MHz", probe ? probe.name : shown(k + "ratio")].filter(Boolean).join(", ") : probe ? probe.name : "",
-      { mark: colour(n), off: !shownNow, foot: shownNow ? pair(k + "scale") : el("div.pair", {}, el("button", { style: "font-size:15px", "data-key": "on" + n, onclick: () => { S.sel = `ch${n}`; put(k + "on", true); } }, "Show")) }));
+    cards.push(card(`ch${n}`, `CH${n}`, val(shownNow ? shown(k + "scale") : "Off"),
+      det(shownNow ? [shown(k + "coupling"), st[k + "bandwidth"] === "20M" && "20 MHz", probe ? probe.name : shown(k + "ratio")].filter(Boolean).join(", ") : probe ? probe.name : ""),
+      { mark: colour("ch" + n), off: !shownNow, foot: on && (shownNow ? pair(k + "scale") : el("div.pair", {}, el("button", { style: "font-size:15px", "data-key": "on" + n, onclick: () => { S.sel = `ch${n}`; put(k + "on", true); } }, "Show"))) }));
   }
-  cards.push(card("time", "Time", shown("time.scale"), "Position " + shown("time.offset"), { foot: pair("time.scale") }));
-  cards.push(card("trig", "Trigger", st["trig.mode"] === "EDGE" ? shown("trig.level") : shown("trig.mode"),
-    `${shown("trig.source")}, ${shown("trig.slope").toLowerCase()}, ${shown("trig.sweep").toLowerCase()}`, { mark: trigChannel() ? colour(trigChannel()) : null }));
-  cards.push(card("acq", "Acquisition", shown("acq.type"), `${shown("acq.memory")}, ${si(st["acq.rate"], "Sa/s")}`));
-  cards.push(card("disp", "Display", shown("disp.type"), "Persistence " + shown("disp.persist").toLowerCase()));
+  const lv = levels(), tc = trigChannel(), edge = st["trig.mode"] === "EDGE";
+  cards.push(card("time", "Time", val(shown("time.scale")), det("Position " + shown("time.offset")), { foot: on && pair("time.scale") }));
+  cards.push(card("trig", "Trigger", val(edge && lv.length ? shown("trig.level") : shown("trig.mode")),
+    det([edge ? shown("trig.source") : tc && "CH" + tc, edge ? shown("trig.slope").toLowerCase() : lv.length && lv.map(l => shown(l.s.key)).join(" and "), shown("trig.sweep").toLowerCase()].filter(Boolean).join(", ")), { mark: tc ? colour("ch" + tc) : null }));
+  cards.push(card("acq", "Acquisition", val(shown("acq.type")), det(`${shown("acq.memory")}, ${si(st["acq.rate"], "Sa/s")}`)));
+  cards.push(card("disp", "Display", val(shown("disp.type")), det("Persistence " + shown("disp.persist").toLowerCase())));
   swap($("deck"), cards);
 }
 
-/* Replace children, but keep keyboard focus on the same control. */
+/* Replace children, but keep keyboard focus on the same control, and never while a button is held down:
+   a click needs its button to exist from press to release. */
+let held = null;
+document.addEventListener("pointerdown", e => { held = e.target; }, true);
+for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => setTimeout(() => { held = null; }), true);
+document.addEventListener("click", () => { held = null; }, true);
 function swap(box, kids) {
+  if (held && box.contains(held)) return;
   const key = box.contains(document.activeElement) && document.activeElement.dataset.key, top = box.scrollTop;
   box.replaceChildren(...kids.flat(Infinity).filter(Boolean));
   box.scrollTop = top;
@@ -175,17 +172,26 @@ function probeOf(n) {
   return S.state[`ch${n}.unit`] === want && S.state[`ch${n}.ratio`] === ratio ? p : null;  // changed by hand since
 }
 
+const swatch = id => el("i.swatch", { style: "background:" + colour(id) });
+document.addEventListener("focusin", e => { if (e.target.tagName === "INPUT") e.target.dataset.was = e.target.value; });
 let panelKey = "";
 function paintPanel(force) {
-  const box = $("panel");
-  if (!S.conn) { panelKey = ""; box.replaceChildren(el("p.soft", {}, "The settings of the scope appear here once it is connected.")); return; }
-  const group = S.sel, keys = S.hello.settings.filter(s => s.group === group).map(s => s.key);
-  const now = JSON.stringify([group, keys.map(k => S.state[k]), S.memory, trigChannel(), S.hello.probes.length, S.hello.prefs.channel_probes]);
-  const typing = box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
-  if (!force && (now === panelKey || typing)) return;
-  panelKey = now;
-  const n = group.startsWith("ch") ? Number(group[2]) : 0;
-  const kids = [el("header", {}, n ? el("i", { style: `width:18px;height:18px;border-radius:4px;background:${colour(n)}` }) : null, el("h2", {}, GROUP[group]))];
+  const box = $("panel"), field = document.activeElement, typing = box.contains(field) && field.tagName === "INPUT" && field.value !== field.dataset.was;
+  if (ANALYSIS[S.sel]) return paintAnalysis(box, force, typing);
+  if (recorded() ? !S.rec : !S.conn) { panelKey = ""; box.replaceChildren(el("p.soft", {}, recorded() ? "The settings of the recording appear here." : "The settings of the scope appear here once it is connected.")); return; }
+  if (recorded() && !(S.sel === "time" || S.rec.info.channels[S.sel])) S.sel = Object.keys(S.rec.info.channels)[0];
+  const group = S.sel, n = group.startsWith("ch") ? Number(group[2]) : 0;
+  const keys = recorded() ? (n ? [`${group}.scale`, `${group}.offset`] : ["time.scale", "time.offset"]) : S.hello.settings.filter(s => s.group === group && inUse(s)).map(s => s.key);
+  const key = JSON.stringify([S.view, group, keys, keys.map(get), S.memory, S.hello.probes.length, S.hello.prefs.channel_probes]);
+  if (!force && (key === panelKey || typing)) return;
+  panelKey = key;
+  const kids = [el("header", {}, n ? swatch(group) : null, el("h2", {}, recorded() && !n ? "Visible time" : GROUP[group]))];
+  if (recorded()) {
+    if (n) kids.push(el("p.soft", {}, S.rec.info.channels[group].label));
+    const set = (label, value, change) => el("div.f", {}, el("label", {}, label), el("input", { value, "data-key": label, "aria-label": label, onchange: e => { const v = parseSI(e.target.value); if (v === null) return toast("Enter a time, for example 20m"); change(v); } }));
+    kids.push(n ? keys.map(control) : [set("Visible time", si(S.rec.state["time.scale"] * 12, "s", 4), v => v > 0 && zoomRec(v / 12, S.rec.state["time.offset"])), set("Around", si(tidy(S.rec.state["time.offset"], S.rec.state["time.scale"]), "s", 6), v => zoomRec(S.rec.state["time.scale"], v))], n ? el("button", { "data-key": "fit", onclick: () => { autoScale(group); paint(true); } }, "Fit to the screen") : el("button", { "data-key": "all", onclick: showAll }, "Show the whole recording"));
+    return swap(box, kids);
+  }
   if (n) {
     const p = probeOf(n);
     kids.push(control(`ch${n}.on`), el("div.f", { "data-field": `ch${n}.probe` }, el("span.l", {}, "Probe"),
@@ -201,51 +207,54 @@ function paintPanel(force) {
   swap(box, kids);
 }
 
-function measureScreen(n) {
-  const t = S.traces[n]; if (!t || !t.codes.length) return null;
-  const v = t.codes.map(c => (c - t.zero) * t.yinc), N = v.length;
-  let lo = Infinity, hi = -Infinity, sum = 0, sq = 0;
-  for (const x of v) { lo = Math.min(lo, x); hi = Math.max(hi, x); sum += x; sq += x * x; }
-  const mean = sum / N, band = (hi - lo) * 0.2;
-  let state = 0, first = null, last = 0, count = 0;
-  v.forEach((x, i) => { if (x > mean + band) { if (state < 0) { if (first === null) first = i; last = i; count++; } state = 1; } else if (x < mean - band) state = -1; });
-  return { "Peak to peak": hi - lo, Highest: hi, Lowest: lo, Mean: mean, RMS: Math.sqrt(sq / N),
-    Frequency: count > 1 && band > 3 * t.yinc ? (count - 1) / ((last - first) * t.dt) : NaN, clipped: t.codes.some(c => c <= 0 || c >= 255) };
-}
-
-function paintStrip() {
-  const n = S.sel.startsWith("ch") ? Number(S.sel[2]) : CH.find(c => S.traces[c]), m = S.conn && n && S.state[`ch${n}.on`] && measureScreen(n);
-  if (!m) return $("strip").replaceChildren(el("span.soft", {}, S.conn && n ? `Channel ${n} is off.` : ""));
-  const u = unitOf(n);
-  $("strip").replaceChildren(el("span.tag", { style: "background:" + colour(n) }, "CH" + n),
-    ...Object.entries(m).filter(([k]) => k !== "clipped").map(([k, v]) => el("span", {}, el("span.soft", {}, k), el("b", {}, si(v, k === "Frequency" ? "Hz" : u)))),
-    m.clipped ? el("span.note.warn", { style: "padding:2px 10px" }, "Off the screen range: choose more " + u + "/div") : "");
-}
-
 function paintTop() {
   const lamp = $("lamp"), s = S.status, label = !S.conn ? "Not connected" : { STOP: "Stopped", WAIT: "Waiting for trigger", TD: "Triggered", RUN: "Running", AUTO: "Running, no trigger" }[s] || "Running";
   lamp.dataset.s = !S.conn ? "" : s === "STOP" ? "stop" : s === "WAIT" ? "wait" : "run";
   lamp.lastChild.textContent = label;
   $("link").textContent = S.conn ? (S.conn.demo ? "Simulated scope" : `${S.conn.model} at ${S.conn.host}`) : "Connect";
-  $("acqline").textContent = S.conn ? `${si(S.state["acq.rate"], "Sa/s")}, ${shown("acq.memory")}, ${si(S.state["time.scale"] * 12, "s")} across the screen` : "";
+  const i = S.rec?.info;
+  $("acqline").textContent = recorded() ? (i ? `${i.title}: ${points(i.points)}, ${si(i.dt, "s")} apart` : "") : S.conn ? `${si(S.state["acq.rate"], "Sa/s")}, ${shown("acq.memory")}` : "";
+  $("acqline").title = $("acqline").textContent;
+  $("cursors").setAttribute("aria-pressed", String(!!cursorTimes()));
+  $("read").hidden = recorded(); $("read").disabled = !S.conn; $("shot").hidden = recorded(); $("shot").disabled = !S.conn;
+  $("table").disabled = !Object.keys(frame().traces).length;
+  $("demo").hidden = recorded() || !S.conn?.demo;
+  if (S.demo && $("demo").value !== S.demo && document.activeElement !== $("demo")) $("demo").value = S.demo;
+  for (const b of $("analysis").children) b.setAttribute("aria-pressed", String(b.dataset.a === S.sel || b.dataset.a === "spectrum" && !!S.work.spectrum.on));
 }
 
 function paint(force) {
   if (!S.hello) return;
   paintTop();
-  if (S.view === "scope") { paintDeck(); paintPanel(force); paintStrip(); drawScreen(); }
+  if (S.view !== "tests") { paintDeck(); paintPanel(force); paintStrip(); drawScreen(); drawSpectrum(); }
 }
 
-/* ---- the live screen --------------------------------------------------- */
+/* ---- the screen -------------------------------------------------------- */
 
 const canvas = $("screen");
 let grab = null, dims = { w: 1, h: 1 };
 const Yof = div => dims.h / 2 - div * dims.h / 8.6;
 const divAt = y => (dims.h / 2 - y) / (dims.h / 8.6);
-const Xof = t => dims.w / 2 + (t - S.state["time.offset"]) / S.state["time.scale"] * dims.w / 12;
-const timeAt = x => S.state["time.offset"] + (x - dims.w / 2) / (dims.w / 12) * S.state["time.scale"];
-const levelDiv = () => { const n = trigChannel(); return n ? (S.state["trig.level"] + S.state[`ch${n}.offset`]) / S.state[`ch${n}.scale`] : 0; };
-const ink = n => css("--c" + n);
+const Xof = t => dims.w / 2 + (t - now()["time.offset"]) / now()["time.scale"] * dims.w / 12;
+const timeAt = x => now()["time.offset"] + (x - dims.w / 2) / (dims.w / 12) * now()["time.scale"];
+const ink = id => css(id[0] === "c" ? "--c" + id[2] : "--" + id);
+/* The vertical scale of any trace: a channel has the scope's, the others their own. */
+function axis(id) {
+  if (!(get(id + ".scale") > 0) || !isFinite(get(id + ".offset"))) autoScale(id);
+  return { scale: get(id + ".scale") || 1, offset: get(id + ".offset") || 0 };
+}
+function autoScale(id) {
+  const t = frame().traces[id]; if (!t?.lo.length) return;
+  const lo = Math.min(...t.lo), hi = Math.max(...(t.hi || t.lo)), most = Math.max(Math.abs(lo), Math.abs(hi)), around = lo > 0.6 * hi && lo > 0 || hi < 0.6 * lo && hi < 0;
+  const need = (around ? (hi - lo) / 5 : most / 3.6) || most / 3 || 1;
+  let scale = nice(need, 1); if (nice(scale, -1) >= need) scale = nice(scale, -1);
+  scale = Number(scale.toPrecision(6));
+  const box = /^[mr]/.test(id) ? S.extra : now();
+  box[id + ".scale"] = scale; box[id + ".offset"] = around ? -Number((Math.round((lo + hi) / 2 / scale) * scale).toPrecision(6)) : 0;
+}
+const valueAt = (t, time) => { const i = Math.round((time - t.t0) / t.dt), a = t.lo[i], b = t.hi?.[i]; return a === undefined ? NaN : b !== undefined && Math.abs(b) > Math.abs(a) ? b : a; };
+const levelY = l => { const a = axis("ch" + l.n); return Yof((S.state[l.s.key] + a.offset) / a.scale); };
+const clampY = y => Math.min(dims.h - 11, Math.max(11, y));
 
 function flag(g, x, y, text, fill, left) {
   g.fillStyle = fill; g.beginPath();
@@ -257,39 +266,46 @@ function flag(g, x, y, text, fill, left) {
 function drawScreen() {
   const { g, w, h } = fit(canvas); dims = { w, h };
   g.strokeStyle = css("--grid"); g.lineWidth = 1;
-  for (let i = 1; i < 12; i++) { g.beginPath(); g.moveTo(i * w / 12, 0); g.lineTo(i * w / 12, h); g.globalAlpha = i === 6 ? 1 : 0.55; g.stroke(); }
+  // The scope has a fixed grid. In a recording the lines are at round times instead.
+  const free = recorded() && S.rec ? ticks(timeAt(0), timeAt(w), Math.max(4, w / 100)) : null;
+  for (const x of free ? free.map(Xof) : Array.from({ length: 11 }, (_, i) => (i + 1) * w / 12)) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.globalAlpha = !free && Math.abs(x - w / 2) < 1 ? 1 : 0.55; g.stroke(); }
   for (let i = -4; i <= 4; i++) { g.beginPath(); g.moveTo(0, Yof(i)); g.lineTo(w, Yof(i)); g.globalAlpha = i ? 0.55 : 1; g.stroke(); }
   g.globalAlpha = 1;
-  if (!S.conn || S.state["time.scale"] === undefined) return;
-  const st = S.state, sel = S.sel.startsWith("ch") && st[S.sel + ".on"] ? Number(S.sel[2]) : 0;
-  const order = CH.filter(n => st[`ch${n}.on`] && n !== sel); if (sel) order.push(sel);
-  for (const n of order) {
-    const t = S.traces[n]; if (!t) continue;
-    g.strokeStyle = ink(n); g.lineWidth = n === sel ? 1.9 : 1.4; g.lineJoin = "round"; g.beginPath();
-    const off = st[`ch${n}.offset`], sc = st[`ch${n}.scale`];
-    t.codes.forEach((c, i) => g.lineTo(Xof(t.t0 + i * t.dt), Yof(((c - t.zero) * t.yinc + off) / sc)));
-    g.stroke();
+  const st = now(), traces = frame().traces;
+  if (!(recorded() ? S.rec : S.conn) || st["time.scale"] === undefined) return;
+  const sel = traces[S.sel] ? S.sel : null, order = Object.keys(traces).filter(id => id !== sel && (id[0] !== "c" || st[id + ".on"]));
+  if (sel) order.push(sel);
+  for (const id of order) {
+    const a = axis(id);
+    drawEnvelope(g, traces[id], Xof, v => Yof((v + a.offset) / a.scale), ink(id), id === sel ? 1.9 : 1.4, id[0] === "r" ? [6, 4] : null);
   }
+  drawLanes(g, w, h);
   g.fillStyle = css("--dim"); g.textAlign = "center";
-  for (let i = 1; i < 12; i++) if (i % 2 === 0) g.fillText(si(Number((st["time.offset"] + (i - 6) * st["time.scale"]).toPrecision(6)), "s"), i * w / 12, h - 9);
-  if (sel) { g.textAlign = "left"; g.fillStyle = ink(sel); for (let i = -3; i <= 3; i++) g.fillText(si(Number((i * st[`ch${sel}.scale`] - st[`ch${sel}.offset`]).toPrecision(6)), unitOf(sel)), 34, Yof(i) - 8); }
-  for (const n of order) flag(g, 0, Math.min(h - 11, Math.max(11, Yof(st[`ch${n}.offset`] / st[`ch${n}.scale`]))), n, ink(n), true);
-  if (st["trig.mode"] === "EDGE" && trigChannel()) {
-    const y = Math.min(h - 11, Math.max(11, Yof(levelDiv())));
-    if (grab?.kind === "level") { g.strokeStyle = ink(trigChannel()); g.setLineDash([6, 5]); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.setLineDash([]); g.textAlign = "right"; g.fillStyle = ink(trigChannel()); g.fillText(shown("trig.level"), w - 36, y - 11); }
-    flag(g, w, y, "T", ink(trigChannel()), false);
+  if (free) for (const t of free) { if (Xof(t) > 30 && Xof(t) < w - 30) g.fillText(si(t, "s", 6), Xof(t), h - 9); }
+  else for (let i = 1; i < 12; i++) if (i % 2 === 0) g.fillText(si(Number((st["time.offset"] + (i - 6) * st["time.scale"]).toPrecision(6)), "s", 4), i * w / 12, h - 9);
+  if (sel) { const a = axis(sel); g.textAlign = "left"; g.fillStyle = ink(sel); for (let i = -3; i <= 3; i++) g.fillText(si(Number((i * a.scale - a.offset).toPrecision(6)), traces[sel].unit), 34, Yof(i) - 8); }
+  for (const id of order) { const a = axis(id); flag(g, 0, clampY(Yof(a.offset / a.scale)), id[0] === "c" ? id[2] : id.toUpperCase(), ink(id), true); }
+  if (!recorded()) {
+    const all = levels();
+    for (const l of all) {
+      if (!st[`ch${l.n}.on`]) continue;
+      const y = clampY(levelY(l)), c = ink("ch" + l.n);
+      if (grab?.kind === "level" && grab.key === l.s.key) { g.strokeStyle = c; g.setLineDash([6, 5]); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.setLineDash([]); g.textAlign = "right"; g.fillStyle = c; g.fillText(shown(l.s.key), w - 36, y - 11); }
+      flag(g, w, y, all.length > 1 && /^(High|Low)/.test(l.s.label) ? l.s.label[0] : "T", c, false);
+    }
   }
   const tx = Math.min(w - 8, Math.max(8, Xof(0)));
   g.fillStyle = css("--glow"); g.beginPath(); g.moveTo(tx - 8, 0); g.lineTo(tx + 8, 0); g.lineTo(tx, 11); g.fill();
-  if (S.cursors) drawCursors(g, sel || order[0]);
+  const c = cursorTimes(); if (c) drawCursors(g, c, sel || order[0]);
 }
 
-function drawCursors(g, n) {
-  const c = S.cursors, { w } = dims; g.strokeStyle = g.fillStyle = css("--glow"); g.lineWidth = 1.2;
-  c.x.forEach((f, i) => { g.beginPath(); g.moveTo(f * w, 0); g.lineTo(f * w, dims.h); g.stroke(); g.textAlign = "left"; g.fillText("AB"[i], f * w + 5, 22); });
-  const t = S.traces[n], at = f => { const time = timeAt(f * w); if (!t) return [time, NaN]; const i = Math.round((time - t.t0) / t.dt); return [time, i >= 0 && i < t.codes.length ? (t.codes[i] - t.zero) * t.yinc : NaN]; };
-  const [a, b] = c.x.map(at), dt = b[0] - a[0], u = n ? unitOf(n) : "";
-  const lines = [`A  ${si(a[0], "s", 4)}   ${si(a[1], u)}`, `B  ${si(b[0], "s", 4)}   ${si(b[1], u)}`, `B − A  ${si(dt, "s", 4)}   ${si(b[1] - a[1], u)}   ${dt ? si(1 / Math.abs(dt), "Hz", 4) : ""}`];
+/* Cursors stay at their place on the live screen, and at their moment in a recording. */
+const cursorTimes = () => recorded() ? S.rec?.cursors || null : S.cursors && S.state["time.scale"] ? S.cursors.map(f => timeAt(f * dims.w)) : null;
+function drawCursors(g, c, id) {
+  const { w } = dims, t = frame().traces[id]; g.strokeStyle = g.fillStyle = css("--glow"); g.lineWidth = 1.2;
+  c.forEach((time, i) => { const x = Xof(time); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, dims.h); g.stroke(); g.textAlign = "left"; g.fillText("AB"[i], x + 5, 22); });
+  const [a, b] = c.map(time => [time, t ? valueAt(t, time) : NaN]), dt = b[0] - a[0], u = t?.unit || "";
+  const lines = [`A  ${si(a[0], "s", 5)}   ${si(a[1], u)}`, `B  ${si(b[0], "s", 5)}   ${si(b[1], u)}`, `B − A  ${si(dt, "s", 4)}   ${si(b[1] - a[1], u)}   ${dt ? si(1 / Math.abs(dt), "Hz", 4) : ""}`];
   const tw = Math.max(...lines.map(l => g.measureText(l).width)) + 24;
   g.fillStyle = css("--glow"); g.fillRect(w - tw - 38, 12, tw, 68); g.fillStyle = "#10272e"; g.textAlign = "left";
   lines.forEach((l, i) => g.fillText(l, w - tw - 26, 27 + i * 20));
@@ -297,71 +313,91 @@ function drawCursors(g, n) {
 
 const spot = e => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
 function target(x, y) {
-  if (S.cursors) { const i = S.cursors.x.findIndex(f => Math.abs(f * dims.w - x) < 9); if (i >= 0) return { kind: "cursor", i }; }
-  if (x > dims.w - 34 && trigChannel() && Math.abs(y - Yof(levelDiv())) < 18) return { kind: "level" };
-  const on = CH.filter(n => S.state[`ch${n}.on`]);
-  if (x < 34) { const n = on.find(c => Math.abs(y - Yof(S.state[`ch${c}.offset`] / S.state[`ch${c}.scale`])) < 14); if (n) return { kind: "offset", n }; }
+  const c = cursorTimes(), traces = frame().traces, ids = Object.keys(traces).filter(id => id[0] !== "c" || now()[id + ".on"]);
+  if (c) { const i = c.findIndex(t => Math.abs(Xof(t) - x) < 9); if (i >= 0) return { kind: "cursor", i }; }
+  if (x > dims.w - 34 && !recorded()) { const l = levels().find(l => S.state[`ch${l.n}.on`] && Math.abs(y - clampY(levelY(l))) < 14); if (l) return { kind: "level", key: l.s.key, n: l.n }; }
+  if (x < 34) { const id = ids.find(id => { const a = axis(id); return Math.abs(y - clampY(Yof(a.offset / a.scale))) < 14; }); if (id) return { kind: "offset", id }; }
   let best = null, dist = 14;
-  for (const n of on) { const t = S.traces[n]; if (!t) continue; const i = Math.round((timeAt(x) - t.t0) / t.dt), c = t.codes[i]; if (c === undefined) continue;
-    const d = Math.abs(y - Yof(((c - t.zero) * t.yinc + S.state[`ch${n}.offset`]) / S.state[`ch${n}.scale`])); if (d < dist) { dist = d; best = n; } }
-  return best ? { kind: "offset", n: best } : { kind: "time" };
+  for (const id of ids) {
+    const t = traces[id], i = Math.round((timeAt(x) - t.t0) / t.dt), a = axis(id); if (t.lo[i] === undefined) continue;
+    const top = Yof(((t.hi ? t.hi[i] : t.lo[i]) + a.offset) / a.scale), low = Yof((t.lo[i] + a.offset) / a.scale), d = Math.max(top - y, y - low, 0);
+    if (d < dist) { dist = d; best = id; }
+  }
+  return best ? { kind: "offset", id: best } : { kind: "time" };
 }
 canvas.onpointerdown = e => {
-  if (!S.conn) return;
+  if (recorded() ? !S.rec : !S.conn) return;
   const [x, y] = spot(e); grab = { ...target(x, y), x, y, moved: false };
-  if (grab.kind === "offset") { grab.from = S.state[`ch${grab.n}.offset`]; S.sel = `ch${grab.n}`; }
-  if (grab.kind === "time") grab.from = S.state["time.offset"];
+  if (grab.kind === "offset") { grab.from = axis(grab.id).offset; if (!ANALYSIS[S.sel]) S.sel = grab.id; }
+  if (grab.kind === "time") grab.from = now()["time.offset"];
   canvas.setPointerCapture(e.pointerId); S.pending++; paint();
 };
 canvas.onpointermove = e => {
-  if (!S.conn) return;
+  if (recorded() ? !S.rec : !S.conn) return;
   const [x, y] = spot(e);
   if (!grab) { canvas.style.cursor = { cursor: "ew-resize", level: "ns-resize", offset: "ns-resize", time: "grab" }[target(x, y).kind]; return; }
   if (Math.hypot(x - grab.x, y - grab.y) > 3) grab.moved = true;
   if (!grab.moved) return;
-  const st = S.state, snap = (v, unit) => Number((Math.round(v / unit * 50) / 50 * unit).toPrecision(6));
-  if (grab.kind === "cursor") S.cursors.x[grab.i] = Math.min(1, Math.max(0, x / dims.w));
-  if (grab.kind === "offset") st[`ch${grab.n}.offset`] = snap(grab.from + (divAt(y) - divAt(grab.y)) * st[`ch${grab.n}.scale`], st[`ch${grab.n}.scale`]);
-  if (grab.kind === "level") { const n = trigChannel(); st["trig.level"] = snap(divAt(y) * st[`ch${n}.scale`] - st[`ch${n}.offset`], st[`ch${n}.scale`]); }
-  if (grab.kind === "time") st["time.offset"] = snap(grab.from - (x - grab.x) / (dims.w / 12) * st["time.scale"], st["time.scale"]);
+  const snap = (v, unit) => Number((Math.round(v / unit * 50) / 50 * unit).toPrecision(6));
+  if (grab.kind === "cursor") { const at = Math.min(dims.w, Math.max(0, x)); if (recorded()) S.rec.cursors[grab.i] = timeAt(at); else S.cursors[grab.i] = at / dims.w; }
+  if (grab.kind === "offset") { const a = axis(grab.id); (/^[mr]/.test(grab.id) ? S.extra : now())[grab.id + ".offset"] = snap(grab.from + (divAt(y) - divAt(grab.y)) * a.scale, a.scale); }
+  if (grab.kind === "level") { const a = axis("ch" + grab.n); S.state[grab.key] = snap(divAt(y) * a.scale - a.offset, a.scale); }
+  if (grab.kind === "time") {
+    const to = grab.from - (x - grab.x) / (dims.w / 12) * now()["time.scale"];
+    if (recorded()) return zoomRec(S.rec.state["time.scale"], to); S.state["time.offset"] = snap(to, S.state["time.scale"]);
+  }
   drawScreen(); paintDeck();
 };
 canvas.onpointerup = canvas.onpointercancel = () => {
   if (!grab) return;
   const g = grab; grab = null; S.pending--;
-  const key = { offset: `ch${g.n}.offset`, level: "trig.level", time: "time.offset" }[g.kind];
-  if (g.moved && key) put(key, S.state[key]); else paint();
+  if (recorded()) { if (g.kind === "cursor") refreshRec(); return paint(true); }
+  const key = { offset: `${g.id}.offset`, level: g.key, time: "time.offset" }[g.kind];
+  if (g.moved && key) put(key, get(key)); else paint(true);
 };
 let wheelAt = 0;
 canvas.addEventListener("wheel", e => {
-  if (!S.conn) return; e.preventDefault();
+  if (recorded() ? !S.rec : !S.conn) return; e.preventDefault();
+  const dir = (e.deltaY || e.deltaX) > 0 ? 1 : -1, vertical = e.shiftKey && frame().traces[S.sel];
+  if (recorded() && !vertical) {
+    const t = timeAt(spot(e)[0]), k = Math.exp(Math.max(-60, Math.min(60, e.deltaY || e.deltaX)) / 250), s = S.rec.state;
+    return zoomRec(s["time.scale"] * k, t + (s["time.offset"] - t) * k);
+  }
   if (e.timeStamp - wheelAt < 110) return; wheelAt = e.timeStamp;
-  const dir = (e.deltaY || e.deltaX) > 0 ? 1 : -1;
-  step(e.shiftKey && S.sel.startsWith("ch") ? S.sel + ".scale" : "time.scale", dir);
+  step(vertical ? S.sel + ".scale" : "time.scale", dir);
 }, { passive: false });
-new ResizeObserver(() => S.hello && drawScreen()).observe(canvas);
+canvas.ondblclick = () => recorded() && S.rec && showAll();
+new ResizeObserver(() => S.hello && S.view !== "tests" && drawScreen()).observe(canvas);
 
 async function live() {
   for (;;) {
     if (!S.conn || S.view !== "scope" || document.hidden) { await sleep(150); continue; }
     try {
-      const d = await api("live");
-      if (!d.busy && !S.pending) { S.state = d.state; S.memory = d.memory_options; if (d.status !== "WAIT") S.traces = d.traces; }
-      if (!d.busy) S.status = d.status;
-      paint(); S.fails = 0;
+      const d = await api("live?" + frameQuery());
+      if (S.view !== "scope") continue;
+      takeLive(d); paint(); S.fails = 0;
     } catch (e) {
-      if (e.gone || ++S.fails > 3) { S.conn = null; S.traces = {}; paint(true); blank(e.message); }
+      if (e.gone || ++S.fails > 3) { S.conn = null; S.frame = null; paint(true); blank(e.message); }
       await sleep(600);
     }
     await sleep(25);
   }
 }
+function takeLive(d) {
+  if (d.busy) return;
+  S.status = d.status; S.demo = d.demo; S.missing = d.missing;
+  if (S.pending) return;
+  S.state = d.state; S.memory = d.memory_options;
+  if (d.frame) S.frame = d.frame;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function blank(problem) {
+  if (recorded()) return blankRec();
   $("blank").replaceChildren(...(S.conn ? [] : [el("h2", {}, problem ? "The connection was lost" : "Connect your scope"),
     el("p", {}, problem || "Use a network cable between the scope and your network. You can also look around first with a simulated scope."),
-    el("div", {}, el("button.go", { onclick: connectDialog }, "Connect"), el("button", { onclick: () => connect({ demo: true }) }, "Try the simulated scope"))]));
+    el("div", {}, S.hello.prefs.host && el("button.go", { onclick: () => connect({ host: S.hello.prefs.host }) }, "Connect to " + S.hello.prefs.host),
+      el("button" + (S.hello.prefs.host ? "" : ".go"), { onclick: connectDialog }, S.hello.prefs.host ? "Another address" : "Connect"), el("button", { onclick: () => connect({ demo: true }) }, "Try the simulated scope"))]));
 }
 
 /* ---- connecting -------------------------------------------------------- */
@@ -370,10 +406,10 @@ const connect = attempt(async body => {
   toast(body.demo ? "Starting the simulated scope" : "Connecting");
   S.conn = null;
   const c = await api("connect", body);
-  S.conn = c; S.fails = 0; S.traces = {}; $("toast").classList.remove("on");
+  S.conn = c; S.fails = 0; S.frame = null; $("toast").classList.remove("on");
   if (!body.demo) S.hello.prefs.host = c.host;
   $("dlg").close(); blank();
-  const d = await api("live"); S.state = d.state; S.memory = d.memory_options; S.status = d.status; S.traces = d.traces;
+  takeLive(await api("live?" + frameQuery()));
   paint(true); if (S.view === "tests") paintTests();
 });
 
@@ -399,7 +435,7 @@ function connectDialog() {
       e.target.disabled = false;
     } }, "Find scopes on my network"), list),
     el("div.acts", {}, el("button", { type: "button", onclick: () => connect({ demo: true }) }, "Use the simulated scope"), el("span.grow"),
-      S.conn && el("button", { type: "button", onclick: attempt(async () => { await api("disconnect", {}); S.conn = null; S.status = ""; S.traces = {}; $("dlg").close(); blank(); paint(true); if (S.view === "tests") paintTests(); }) }, "Disconnect"), closer("Close"))));
+      S.conn && el("button", { type: "button", onclick: attempt(async () => { await api("disconnect", {}); S.conn = null; S.status = ""; S.frame = null; $("dlg").close(); blank(); paint(true); if (S.view === "tests") paintTests(); }) }, "Disconnect"), closer("Close"))));
   host.focus();
 }
 
@@ -407,7 +443,15 @@ function connectDialog() {
 
 function commands() {
   const out = [];
-  for (const s of S.hello.settings) out.push({ text: `${GROUP[s.group]}: ${s.label}`, words: `${s.words} ${s.group} ${(s.options || []).map(o => o.label).join(" ")}`, right: S.conn ? shown(s.key) : "", go: () => reveal(s.group, s.key) });
+  const modes = spec("trig.mode").options, view = id => { if (S.view === "tests") show("scope"); choose(id); };
+  for (const s of S.hello.settings) out.push({ boost: s.when["trig.mode"] && inUse(s) ? 0.6 : 0, text: `${GROUP[s.group]}${s.when["trig.mode"] ? ", " + modes.find(o => o.value === s.when["trig.mode"][0]).label.toLowerCase() : ""}: ${s.label}`, words: `${s.words} ${s.group} ${(s.options || []).map(o => o.label).join(" ")}`, right: !S.conn ? "" : inUse(s) ? shownLive(s.key) : "", go: () => reveal(s.group, s.key) });
+  for (const m of S.hello.meters) out.push({ text: `Measure: ${m.label}`, words: `${m.words} ${m.group} measurement`, right: "Measure", go: () => { view("measure"); const src = m.signals === 2 ? [S.source, S.source2] : [S.source]; if (src.some(x => !x)) return toast("This needs more visible signals.");
+    if (!S.work.measures.some(x => x.name === m.name && x.sources.join() === src.join())) setWork({ measures: [...S.work.measures, { name: m.name, sources: src }] }); } });
+  out.push({ text: "Spectrum (FFT)", words: "frequency fourier harmonics noise hum analyser", right: "Analysis", go: () => { view("spectrum"); setWork({ spectrum: { ...S.work.spectrum, on: true } }); } },
+    { text: "Maths channels", words: "formula calculate power difference filter", right: "Analysis", go: () => view("maths") }, { text: "References", words: "compare keep trace memory golden", right: "Analysis", go: () => view("maths") },
+    { text: "Read the scope's memory", words: "deep record zoom recording samples download", right: "Recording", go: () => readMemory(false) }, { text: "Record once and look at it", words: "single shot deep memory", right: "Recording", go: () => readMemory(true) },
+    { text: "Open a saved recording", words: "file load npz", right: "Recording", go: openFile }, { text: "Save the visible signals as a table", words: "csv export excel", right: "Recording", go: saveTable });
+  for (const [k, d] of Object.entries(S.hello.decoders)) out.push({ text: `Decode ${d.name}`, words: `${d.words} decoder protocol bus bytes`, right: "Analysis", go: () => { view("decode"); $("panel").querySelector(`[data-key="add${k}"]`)?.click(); } });
   for (const n of CH) out.push({ text: `Channel ${n}: Probe`, words: `probe clamp current ch${n}`, right: probeOf(n)?.name || "", go: () => reveal(`ch${n}`, `ch${n}.probe`) });
   for (const [k, t, w] of [["run", "Run", "start"], ["stop", "Stop", "freeze hold"], ["single", "Single recording", "one shot once"], ["force", "Force trigger", "now"], ["auto", "Auto set", "automatic autoscale setup"], ["clear", "Clear the scope's screen", "erase"]])
     out.push({ text: t, words: w, right: "Action", go: () => act(k) });
@@ -416,11 +460,12 @@ function commands() {
   for (const t of S.hello.sequences) out.push({ text: `Test: ${t.name}`, words: t.about + " sequence", right: "Test", go: () => { S.test = t.id; S.result = null; show("tests"); } });
   return out;
 }
+const shownLive = key => { const v = S.view; S.view = "scope"; try { return shown(key); } finally { S.view = v; } };
 let hits = [], hit = 0;
 function search() {
   const words = $("q").value.toLowerCase().split(/\s+/).filter(Boolean);
   hits = commands().map(c => { const name = c.text.toLowerCase(), all = name + " " + c.words.toLowerCase();
-    return { c, score: words.every(w => all.includes(w)) ? words.reduce((s, w) => s + (name.includes(w) ? 2 : 1), 0) + (S.sel && c.text.startsWith(GROUP[S.sel]) ? 0.5 : 0) : -1 }; })
+    return { c, score: words.every(w => all.includes(w)) ? words.reduce((s, w) => s + (name.includes(w) ? 2 : 1), 0) + (S.sel && c.text.startsWith(GROUP[S.sel]) ? 0.5 : 0) + (c.boost || 0) : -1 }; })
     .filter(h => h.score >= 0).sort((a, b) => b.score - a.score).slice(0, 40).map(h => h.c);
   hit = 0; listHits();
 }
@@ -437,13 +482,15 @@ $("q").onkeydown = e => {
   else if (e.key === "Enter") { e.preventDefault(); return pick(hit); } else return;
   e.preventDefault(); listHits();
 };
-function reveal(group, key) {
-  show("scope"); S.sel = group; paint(true);
+async function reveal(group, key) {
+  show("scope"); S.sel = group;
+  // The search also finds settings of another trigger type: choose that type first.
+  if (S.conn) for (const [k, v] of Object.entries(spec(key)?.when || {})) if (!v.includes(S.state[k])) await putScope(k, v[0]);
+  paint(true);
   const f = document.querySelector(`[data-field="${key}"]`); if (!f) return;
   f.classList.add("f", "hit"); f.scrollIntoView({ block: "center" }); (f.querySelector("[aria-pressed=true]") || f.querySelector("input,select,button"))?.focus();
   setTimeout(() => f.classList.remove("hit"), 1700);
 }
-function toggleCursors() { show("scope"); S.cursors = S.cursors ? null : { x: [0.35, 0.65] }; $("cursors").setAttribute("aria-pressed", String(!!S.cursors)); drawScreen(); }
 const save = attempt(async path => {
   const res = await fetch("/api/" + path);
   if (!res.ok) throw new Error((await res.json()).error);
@@ -451,6 +498,7 @@ const save = attempt(async path => {
   el("a", { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000); toast("Saved as " + name);
 });
 const shot = () => save("screenshot");
+const saveTable = () => { const s = now(), q = recorded() ? `recorded=1&from=${s["time.offset"] - 6 * s["time.scale"]}&to=${s["time.offset"] + 6 * s["time.scale"]}` : ""; save("table?" + q); };
 
 /* ---- probes ------------------------------------------------------------ */
 
@@ -563,7 +611,8 @@ const recalc = attempt(async () => {
 });
 function openFile() {
   el("input", { type: "file", accept: ".npz", onchange: attempt(async e => {
-    const d = await api("run/open", e.target.files[0]); S.hello.runs.push(d); S.result = d; S.zoom = null; paintTests();
+    const d = await api("run/open", e.target.files[0]); if (d.info) { S.reader = null; show("rec"); return openRec(d.info); }
+    show("tests"); S.hello.runs.push(d); S.result = d; S.zoom = null; paintTests();
   }) }).click();
 }
 
@@ -604,7 +653,8 @@ function paintResult(box) {
     ...figs, el("p.soft", {}, "Drag across a graph to zoom in. Double-click to see everything again."),
     el("table", {}, el("tr", {}, el("th", {}, "Result"), el("th.n", {}, "Value"), el("th.n", {}, "Uncertainty")), r.results.map(m => el("tr", {}, el("td", {}, m.label, m.error && el("small.soft", {}, " " + m.error)), el("td.n", {}, el("b", {}, m.text)), el("td.n.soft", {}, m.spread_text ? "± " + m.spread_text : "")))),
     el("p.soft", {}, "The uncertainty adds the data sheet errors of the probe and the scope."),
-    el("div.acts", {}, el("button", { onclick: () => save(link("run/report")) }, "Save report"), el("button", { onclick: () => save(link("run/recording")) }, "Save recording")));
+    el("div.acts", {}, el("button", { onclick: () => save(link("run/report")) }, "Save report"), el("button", { onclick: () => save(link("run/recording")) }, "Save recording"),
+      r.sequence_view.steps.map((t, i, all) => el("button", { onclick: attempt(async () => { const v = await api("recording/run", { run: r.run, step: t.id }); S.reader = null; show("rec"); openRec(v.info); }) }, all.length > 1 ? `Raw signal of step ${i + 1}` : "Look at the raw signal"))));
   graphs.forEach(g => attempt(() => g.refresh())());
 }
 
@@ -621,35 +671,50 @@ function editor(text, name) {
 /* ---- start ------------------------------------------------------------- */
 
 function show(view) {
-  if (active() && view === "scope") return toast("A test is running. Cancel it to go back to the scope.");
+  if (active() && view !== "tests") return toast("A test is running. Cancel it to go back to the scope.");
   S.view = view;
   for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
-  $("scope").hidden = view !== "scope"; $("tests").hidden = view !== "tests";
-  if (view === "tests") paintTests(); else paint(true);
+  $("scope").hidden = view === "tests"; $("tests").hidden = view !== "tests";
+  if (view === "tests") return paintTests();
+  if (view === "scope" && !GROUP[S.sel] && !ANALYSIS[S.sel]) S.sel = "ch1";
+  blank(); paint(true); if (view === "rec" && S.rec) refreshRec();
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.view));
-$("find").onclick = openFind; $("link").onclick = connectDialog; $("shot").onclick = shot; $("cursors").onclick = toggleCursors;
+$("find").onclick = openFind; $("link").onclick = connectDialog; $("shot").onclick = shot; $("cursors").onclick = () => toggleCursors(); $("read").onclick = () => readMemory(false); $("table").onclick = saveTable;
+$("analysis").append(...Object.entries(ANALYSIS).map(([k, label]) => el("button", { "data-a": k, onclick: () => choose(k) }, label)));
+$("demo").onchange = attempt(async e => { const r = await api("demo", { name: e.target.value }); S.state = r.state; S.demo = e.target.value; paint(true); });
 $("lamp").onclick = () => !S.conn ? connectDialog() : active() ? toast("A test is running.") : act(running() ? "stop" : "run");
-$("help").onclick = () => dialog("Shortcuts", el("div.body", {}, el("table", {}, [["Ctrl K or /", "Find any setting, action or test"], ["Space", "Run or stop"], ["S", "Single recording"], ["1 to 4", "Select a channel; press again to show or hide it"], ["T", "Trigger settings"], ["C", "Cursors"], ["Scroll", "Change time per division"], ["Shift and scroll", "Change the scale of the selected channel"], ["Drag a trace", "Move it up or down"], ["Drag T at the right edge", "Trigger level"], ["Drag the background", "Move through time"]].map(([a, b]) => el("tr", {}, el("td", {}, el("b", {}, a)), el("td", {}, b)))), el("p.soft", {}, `ScopeDeck ${S.hello.version}. Free software under the GNU General Public License, version 3 or later, without any warranty. `, el("a", { href: "https://github.com/Kwabratseur/scopedeck", target: "_blank", rel: "noopener" }, "Source code")), el("div.acts", {}, closer("Close"))));
+$("help").onclick = () => dialog("Shortcuts", el("div.body", {}, el("table", {}, [["Ctrl K or /", "Find any setting, action or test"], ["Space", "Run or stop"], ["S", "Single recording"], ["1 to 4", "Select a channel; press again to show or hide it"], ["T", "Trigger settings"], ["C", "Cursors"], ["Scroll", "Change time per division"], ["Shift and scroll", "Change the scale of the selected channel"], ["Drag a trace", "Move it up or down"], ["Drag T at the right edge", "Trigger level"], ["Drag the background", "Move through time"], ["M, F, X, D", "Measure, spectrum, maths, decode"], ["R", "Read the scope's memory"], ["Arrow keys, 0", "In a recording: move, or show everything"]].map(([a, b]) => el("tr", {}, el("td", {}, el("b", {}, a)), el("td", {}, b)))), el("p.soft", {}, `ScopeDeck ${S.hello.version}. Free software under the GNU General Public License, version 3 or later, without any warranty. `, el("a", { href: "https://github.com/Kwabratseur/scopedeck", target: "_blank", rel: "noopener" }, "Source code")), el("div.acts", {}, closer("Close"))));
 $("palette").onclick = e => { if (e.target === $("palette")) $("palette").close(); };
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); return openFind(); }
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]") || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (e.key === "/") { e.preventDefault(); return openFind(); }
-  if (S.view !== "scope" || !S.conn) return;
+  if (S.view === "tests") return;
+  const panel = { m: "measure", f: "spectrum", x: "maths", d: "decode" }[e.key];
+  if (panel) return choose(panel);
+  if (e.key === "c") return toggleCursors();
+  if (e.key === "r") return readMemory(false);
+  if (S.view === "rec") {
+    const s = S.rec?.state; if (!s) return;
+    if (e.key === "0") showAll(); else if (/^Arrow(Left|Right)$/.test(e.key)) zoomRec(s["time.scale"], s["time.offset"] + (e.key === "ArrowLeft" ? -2 : 2) * s["time.scale"]);
+    else if (S.rec.info.channels["ch" + e.key]) choose("ch" + e.key);
+    return;
+  }
+  if (!S.conn) return;
   if (e.key === " " && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); act(running() ? "stop" : "run"); }
   else if (e.key === "s") act("single");
   else if (e.key === "t") { S.sel = "trig"; paint(true); }
-  else if (e.key === "c") toggleCursors();
   else if (/^[1-4]$/.test(e.key)) { const g = "ch" + e.key; if (S.sel === g) put(g + ".on", !S.state[g + ".on"]); else { S.sel = g; paint(true); } }
 });
 
 (async () => {
   try { S.hello = await api("hello"); } catch (e) { return toast(e.message); }
-  S.conn = S.hello.connection;
-  if (S.conn) Object.assign(S, await api("live").then(d => d.busy ? {} : { state: d.state, traces: d.traces, status: d.status, memory: d.memory_options }));
+  S.conn = S.hello.connection; S.work = S.hello.work;
+  $("demo").append(...S.hello.demos.map(d => el("option", { value: d.value }, d.label)));
+  if (S.conn) takeLive(await api("live"));
   await document.fonts.ready;
   blank(); paint(true); live();
   new EventSource("/api/events");
-  if (S.hello.prefs.host && !S.conn) $("blank").querySelector("div").prepend(el("button.go", { onclick: () => connect({ host: S.hello.prefs.host }) }, "Connect to " + S.hello.prefs.host));
+  if (S.hello.recording.info) { S.view = "rec"; openRec(S.hello.recording.info); S.view = "scope"; paint(true); }
 })();

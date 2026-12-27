@@ -128,18 +128,6 @@ class Run:
         if self._stop.is_set():
             raise InterruptedError
 
-    def _wait_for_stop(self):
-        """After :SINGle the scope may report STOP for a moment before it is armed."""
-        begin, seen = time.monotonic(), False
-        while True:
-            self._check()
-            state = self.scope.status()
-            if state != "STOP":
-                seen = True
-            elif seen or time.monotonic() - begin > 1.5:
-                return
-            time.sleep(self.POLL)
-
     def _main(self):
         try:
             for i, step in enumerate(self.seq["steps"]):
@@ -155,7 +143,7 @@ class Run:
                 if step["when"] == "trigger":
                     self.phase = "armed"
                     self.scope.action("single")
-                    self._wait_for_stop()
+                    self.scope.wait_for_stop(self._stop.is_set)
                 else:
                     self.phase = "recording"
                     self.scope.action("run")
