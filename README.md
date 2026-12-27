@@ -107,7 +107,7 @@ The exit code is 0 when the test passes or needs attention, 1 when it fails and 
 
 ## Limits
 
-- Network only; USB is not supported yet.
+- Network only. USB is not supported and not planned.
 - For the timeout, delay, duration and setup/hold triggers you set the level on the scope, because Rigol's programming guide
   lists no command for it. The digital channels of an MSO are not shown.
 - The live screen comes over the network, so it is slower than the screen of the scope itself.
