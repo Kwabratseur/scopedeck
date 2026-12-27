@@ -1,0 +1,37 @@
+schema: 1
+id: supply-ripple
+name: Power supply ripple
+about: Measures the ripple and noise on a direct-voltage supply, split into mains hum and switching noise.
+safety:
+  - Use a short ground spring instead of the long ground lead, or the lead itself picks up noise.
+
+inputs:
+  out: {label: Supply output, quantity: voltage, range: "=range", coupling: AC, bandwidth: 20M, probe: direct}
+
+params:
+  range: {label: Expected ripple peak, unit: V, default: 0.05, choices: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1]}
+  limit: {label: Highest allowed ripple, unit: V, default: 0.05, low: 0.0001, high: 100, hint: Peak to peak.}
+  split: {label: Split hum and switching at, unit: Hz, default: 2000, low: 200, high: 100000}
+
+record: {span: 0.12, points: 12000000}
+
+steps:
+  - {id: main, do: Connect the probe across the output and put the supply under its normal load., demo: ripple}
+
+signals:
+  hum: {op: lowpass, of: out, cutoff: "=split"}
+  fast: {op: highpass, of: out, cutoff: "=split"}
+
+measure:
+  total: {op: peak_to_peak, of: out, label: Peak to peak}
+  rms: {op: ripple_rms, of: out, label: RMS}
+  hum_pp: {op: peak_to_peak, of: hum, label: Mains hum}
+  fast_pp: {op: peak_to_peak, of: fast, label: Switching noise}
+  f: {op: frequency, of: fast, label: Switching frequency, optional: true}
+
+verdict:
+  - {if: total > limit, status: fail, say: "The ripple of {total} is above the limit of {limit}."}
+  - {status: pass, otherwise: true, say: "The ripple of {total} is below the limit of {limit}."}
+
+plots:
+  - {title: Alternating part of the output, show: out}

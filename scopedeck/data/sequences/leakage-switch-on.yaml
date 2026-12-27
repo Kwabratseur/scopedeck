@@ -1,0 +1,108 @@
+schema: 1
+id: leakage-switch-on
+name: Earth leakage at switch-on
+about: >
+  Records the leakage current of a circuit or appliance from just before it is switched on, and
+  compares its size and duration with the trip limits of a residual-current device (RCD).
+safety:
+  - Clamp around insulated wires only and keep away from open busbars.
+  - Never clip a probe's ground lead to anything on the mains side.
+  - Clamping the protective earth wire is most accurate. Clamping live and neutral together also works,
+    but load current then adds an error of roughly 0.5 to 1 % with a Hall clamp.
+
+inputs:
+  leak:
+    label: Leakage clamp
+    quantity: current
+    range: "=range"
+    coupling: DC
+    bandwidth: 20M
+    probe: pico-ta189
+    needs_dc: true
+
+params:
+  idn:
+    label: RCD rating
+    unit: A
+    default: 0.03
+    choices: [0.01, 0.03, 0.1, 0.3]
+  range:
+    label: Expected peak
+    unit: A
+    default: 0.08
+    choices: [0.04, 0.08, 0.2, 0.4, 1, 2]
+    hint: Smaller shows finer detail. If the peak goes off range you get a warning.
+  level:
+    label: Start recording at
+    unit: A
+    default: 0.015
+    low: 0.001
+    high: 5
+    hint: Must be above the leakage that is already there, or recording starts at once.
+  cutoff:
+    label: Remove noise above
+    unit: Hz
+    default: 2000
+    low: 200
+    high: 50000
+  zero:
+    label: Zero point
+    default: before
+    choices: [before, none]
+    hint: “before” takes the current just before switch-on as zero. Use “none” if the circuit was already live.
+
+record:
+  span: 0.6
+  before: 0.1
+  points: 1200000
+  trigger: {on: leak, level: "=level", edge: either}
+
+steps:
+  - id: main
+    do: Close the empty clamp and zero it. Clamp it around the wire and leave the appliance off.
+    armed: Switch the appliance on.
+    demo: leak-switch-on
+
+signals:
+  zeroed: {op: zero, of: leak, method: "=zero", until: -0.004}
+  clean: {op: lowpass, of: zeroed, cutoff: "=cutoff"}
+  rms: {op: rolling_rms, of: clean, window: 0.02, label: RMS}
+  dc: {op: rolling_mean, of: clean, window: 0.02, label: Direct current}
+  dc_size: {op: absolute, of: dc}
+
+measure:
+  worst: {op: highest, of: rms, label: Highest RMS over 20 ms}
+  peak: {op: peak, of: clean, label: Peak}
+  dc_worst: {op: highest, of: dc_size, label: Highest direct current, from: 0.05}
+  steady: {op: rms, of: clean, from: 0.38, to: 0.48, label: RMS after 0.4 s}
+  t_half: {op: longest_above, of: rms, level: "=idn / 2", label: Time above half the RCD rating}
+  t_one: {op: longest_above, of: rms, level: "=idn", label: Time above the RCD rating}
+  t_two: {op: longest_above, of: rms, level: "=idn * 2", label: Time above 2× the rating}
+  t_five: {op: longest_above, of: rms, level: "=idn * 5", label: Time above 5× the rating}
+
+# Limits for a general-type (not time-delayed) RCD with sinusoidal current: it must trip within
+# 300 ms at its rating, 150 ms at 2× and 40 ms at 5×, and may trip from half its rating.
+# The 20 ms RMS window can lengthen a time by up to 20 ms, so that margin is added.
+verdict:
+  - if: t_one > 0.32 or t_two > 0.17 or t_five > 0.06
+    status: fail
+    say: This leakage must trip a {idn} RCD.
+  - if: t_half > 0 and not (t_one > 0.32 or t_two > 0.17 or t_five > 0.06)
+    status: warn
+    say: "This leakage can trip a {idn} RCD: it stays above half the rating for {t_half}."
+  - if: dc_worst > 0.006
+    status: warn
+    say: There is {dc_worst} of direct current. Above 6 mA an ordinary type A or AC RCD may no longer work properly.
+  - status: pass
+    otherwise: true
+    say: The leakage stays below half the rating of a {idn} RCD.
+
+plots:
+  - title: Leakage current
+    show: clean
+    behind: zeroed
+  - title: RMS over 20 ms, and its direct-current part
+    show: [rms, dc]
+    lines:
+      - {at: "=idn / 2", label: may trip}
+      - {at: "=idn", label: must trip in 300 ms}

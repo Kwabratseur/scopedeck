@@ -1,0 +1,90 @@
+# Builds every package. Push a tag such as v0.1.0 to also create a draft release with the files attached.
+name: Packages
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Build on a Python that also supports older Linux systems
+        run: |
+          python3 -m pip install --break-system-packages uv
+          uv venv --managed-python --python 3.12 .venv
+          uv pip install --python .venv/bin/python pyinstaller numpy PyYAML
+          .venv/bin/python packaging/build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/packages/*
+
+  linux-try:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            install: apt-get update && apt-get install -y ./*.deb
+          - image: ubuntu:22.04
+            install: apt-get update && apt-get install -y ./*.deb
+          - image: fedora:latest
+            install: dnf install -y ./*.rpm
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+      - run: ${{ matrix.install }}
+      - run: scopedeck run leakage-switch-on --demo --yes
+      - run: chmod +x ./*.AppImage && APPIMAGE_EXTRACT_AND_RUN=1 ./*.AppImage run supply-ripple --demo --yes
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, name: windows}
+          - {os: macos-latest, name: macos-apple-silicon}
+          - {os: macos-15-intel, name: macos-intel}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[build]"
+      - run: python packaging/build.py
+      - name: Try the Windows program
+        if: runner.os == 'Windows'
+        run: build/frozen/ScopeDeck.exe run leakage-switch-on --demo --yes
+      - name: Try the macOS program
+        if: runner.os == 'macOS'
+        run: build/frozen/ScopeDeck.app/Contents/MacOS/scopedeck run leakage-switch-on --demo --yes
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/packages/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, linux-try, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          generate_release_notes: true
+          files: files/*

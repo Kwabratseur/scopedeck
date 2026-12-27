@@ -1,0 +1,102 @@
+# Probe profiles. Add your own in the app, or in probes.yaml in your ScopeDeck folder.
+#
+#   volts_per_unit  what the probe puts on the BNC for 1 A or 1 V at the tip
+#   gain_error      relative error from the data sheet (0.01 = 1 %)
+#   offset_error    constant error in A or V; disappears when a test zeroes the signal
+#   bandwidth       in Hz
+#   dc              false for transformer clamps, which cannot see direct current
+#   checked         where the numbers come from
+
+- id: direct
+  name: Direct cable or 1× probe
+  quantity: voltage
+  volts_per_unit: 1
+  gain_error: 0
+  offset_error: 0
+  bandwidth: 7.0e+6
+  dc: true
+- id: passive-10x
+  name: Passive 10× probe
+  quantity: voltage
+  volts_per_unit: 0.1
+  gain_error: 0.02
+  offset_error: 0
+  bandwidth: 1.0e+8
+  dc: true
+- id: pico-ta189
+  name: Pico TA189 (30 A)
+  quantity: current
+  volts_per_unit: 0.1
+  gain_error: 0.01
+  offset_error: 0.002
+  bandwidth: 1.0e+5
+  max: 30
+  jaw_mm: 25
+  dc: true
+  note: Press zero with the jaws closed and empty. Switches itself off after about 10 minutes.
+  checked: Pico data sheet
+- id: fluke-i30s
+  name: Fluke i30s (30 A)
+  quantity: current
+  volts_per_unit: 0.1
+  gain_error: 0.01
+  offset_error: 0.002
+  bandwidth: 1.0e+5
+  max: 30
+  jaw_mm: 19
+  dc: true
+  checked: Fluke data sheet
+- id: hantek-cc65-20a
+  name: Hantek CC-65, 1 mV/10 mA range
+  quantity: current
+  volts_per_unit: 0.1
+  gain_error: 0.015
+  offset_error: 0.005
+  bandwidth: 2.0e+4
+  max: 20
+  dc: true
+  note: Set the switch to 1 mV/10 mA and zero it before each measurement.
+  checked: seller's specification (DC range)
+- id: hantek-cc65-65a
+  name: Hantek CC-65, 1 mV/100 mA range
+  quantity: current
+  volts_per_unit: 0.01
+  gain_error: 0.02
+  offset_error: 0.02
+  bandwidth: 2.0e+4
+  max: 65
+  dc: true
+  checked: seller's specification (DC range, up to 40 A)
+- id: hioki-9675
+  name: Hioki 9675 leakage clamp (AC only)
+  quantity: current
+  volts_per_unit: 0.1
+  gain_error: 0.01
+  offset_error: 0.0005
+  bandwidth: 5.0e+3
+  max: 10
+  jaw_mm: 30
+  dc: false
+  checked: Hioki data sheet
+- id: micsig-cp2100a-10a
+  name: Micsig CP2100A, 10 A range
+  quantity: current
+  volts_per_unit: 0.1
+  gain_error: 0.03
+  offset_error: 0.05
+  bandwidth: 8.0e+5
+  max: 10
+  dc: true
+  note: Check the output ratio printed on the probe. The ±50 mA offset makes it unsuitable for leakage.
+  checked: seller's specification, output ratio not confirmed
+- id: lem-ctsr-03p
+  name: LEM CTSR 0.3-P sensor
+  quantity: current
+  volts_per_unit: 4
+  gain_error: 0.019
+  offset_error: 0.024
+  bandwidth: 9.5e+3
+  max: 0.5
+  dc: true
+  note: Measures between Uout and Uref. Needs a floating 5 V supply.
+  checked: LEM data sheet

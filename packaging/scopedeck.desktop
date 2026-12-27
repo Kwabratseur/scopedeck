@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ScopeDeck
+Comment=Front panel and test sequences for network oscilloscopes
+Exec=scopedeck
+Icon=scopedeck
+Terminal=false
+Categories=Science;Electronics;
+Keywords=oscilloscope;rigol;scope;measurement;

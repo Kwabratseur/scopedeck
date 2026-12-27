@@ -1,0 +1,31 @@
+schema: 1
+id: supply-startup
+name: Power supply start-up
+about: Records how a supply comes up, with its rise time, overshoot and settling time.
+inputs:
+  out: {label: Supply output, quantity: voltage, range: "=nominal * 1.6", coupling: DC, bandwidth: 20M, probe: passive-10x}
+params:
+  nominal: {label: Nominal voltage, unit: V, default: 5, low: 0.1, high: 400}
+  tolerance: {label: Tolerance, unit: "%", default: 5, low: 0.1, high: 50}
+  most: {label: Highest allowed overshoot, unit: "%", default: 5, low: 0, high: 100}
+  span: {label: Recording time, unit: s, default: 0.06, low: 0.000001, high: 1}
+record:
+  span: "=span"
+  before: "=span / 10"
+  points: 120000
+  trigger: {on: out, level: "=nominal / 4", edge: rising}
+steps:
+  - {id: main, do: Connect the probe to the output and leave the supply off., armed: Switch the supply on., demo: startup}
+signals:
+  clean: {op: lowpass, of: out, cutoff: "=600 / span"}
+measure:
+  level: {op: step_level, of: clean, label: End level}
+  rise: {op: rise_time, of: clean, label: Rise time (10 to 90 %)}
+  over: {op: overshoot, of: clean, label: Overshoot}
+  settle: {op: settling_time, of: clean, band: 0.02, label: Settling time (within 2 %)}
+verdict:
+  - {if: abs(level - nominal) > nominal * tolerance / 100, status: fail, say: "The output ends at {level}, outside the tolerance."}
+  - {if: over > most, status: fail, say: "The overshoot of {over} is above the limit of {most}."}
+  - {status: pass, otherwise: true, say: "The output settles at {level} within the limits."}
+plots:
+  - {title: Output, show: clean, behind: out, lines: [{at: "=nominal", label: nominal}]}

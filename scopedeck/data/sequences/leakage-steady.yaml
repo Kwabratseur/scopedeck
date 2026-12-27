@@ -1,0 +1,51 @@
+schema: 1
+id: leakage-steady
+name: Earth leakage in normal use
+about: >
+  Measures the constant leakage of a circuit that stays on. It first records the clamp without current,
+  so the clamp's own offset is removed from the result.
+safety:
+  - Clamp around insulated wires only and keep away from open busbars.
+
+inputs:
+  leak: {label: Leakage clamp, quantity: current, range: "=range", coupling: DC, bandwidth: 20M, probe: pico-ta189, needs_dc: true}
+
+params:
+  idn: {label: RCD rating, unit: A, default: 0.03, choices: [0.01, 0.03, 0.1, 0.3]}
+  range: {label: Expected peak, unit: A, default: 0.04, choices: [0.04, 0.08, 0.2, 0.4, 1]}
+  mains: {label: Mains frequency, unit: Hz, default: 50, choices: [50, 60]}
+
+record: {span: 0.6, points: 1200000}
+
+steps:
+  - {id: empty, do: Close the clamp with no wire in it. Hold it where you will measure., demo: nothing}
+  - {id: live, do: Clamp it around the protective earth wire of the running circuit., demo: leak-steady}
+
+signals:
+  net: {op: subtract_mean_of, of: live.leak, reference: empty.leak}
+  clean: {op: lowpass, of: net, cutoff: 2000}
+
+measure:
+  total: {op: rms, of: clean, label: RMS leakage}
+  dc: {op: mean, of: clean, label: Direct current}
+  ac: {op: ripple_rms, of: clean, label: Alternating part}
+  h1: {op: harmonic, of: clean, base: "=mains", order: 1, label: Mains frequency part}
+  h3: {op: harmonic, of: clean, base: "=mains", order: 3, label: 3rd harmonic}
+  share: {value: 100 * total / idn, unit: "%", label: Share of the RCD rating}
+
+verdict:
+  - if: total > idn / 2
+    status: fail
+    say: "{total} is above half the rating, so a {idn} RCD may trip at any moment."
+  - if: total > 0.3 * idn and total <= idn / 2
+    status: warn
+    say: "{total} is above 30 % of the rating. Little room is left for switch-on peaks."
+  - if: abs(dc) > 0.006
+    status: warn
+    say: There is {dc} of direct current. Above 6 mA an ordinary type A or AC RCD may no longer work properly.
+  - status: pass
+    otherwise: true
+    say: "{total} is within 30 % of the RCD rating."
+
+plots:
+  - {title: Leakage current, show: clean, behind: net}

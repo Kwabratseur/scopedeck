@@ -1,0 +1,42 @@
+schema: 1
+id: inrush-current
+name: Inrush current
+about: Records the current peak when an appliance is switched on, and its I²t for choosing a fuse or breaker.
+safety:
+  - Clamp around one insulated live wire, not around the whole cable.
+  - The peak depends on the moment in the mains cycle. Record several times and use the highest.
+
+inputs:
+  current: {label: Current clamp, quantity: current, range: "=range", coupling: DC, bandwidth: 20M, probe: hantek-cc65-65a}
+
+params:
+  range: {label: Expected peak, unit: A, default: 50, choices: [1, 2, 5, 10, 20, 50, 100]}
+  level: {label: Start recording at, unit: A, default: 1, low: 0.01, high: 100}
+  limit: {label: Highest allowed peak, unit: A, default: 40, low: 0.01, high: 10000}
+
+record:
+  span: 0.6
+  before: 0.05
+  trigger: {on: current, level: "=level", edge: either}
+
+steps:
+  - {id: main, do: Clamp around the live wire and leave the appliance off., armed: Switch the appliance on., demo: inrush}
+
+signals:
+  zeroed: {op: zero, of: current, until: -0.002}
+  clean: {op: lowpass, of: zeroed, cutoff: 10000}
+  rms: {op: rolling_rms, of: clean, window: 0.02}
+
+measure:
+  peak: {op: peak, of: clean, label: Peak}
+  i2t: {op: squared_integral, of: clean, from: 0, to: 0.01, label: I²t in the first 10 ms}
+  steady: {op: rms, of: clean, from: 0.4, to: 0.5, label: RMS after 0.4 s}
+  times: {value: "peak / max(steady, 1e-6)", label: Peak compared with running current}
+
+verdict:
+  - {if: peak > limit, status: fail, say: "The peak of {peak} is above the limit of {limit}."}
+  - {status: pass, otherwise: true, say: "The peak of {peak} is below the limit of {limit}."}
+
+plots:
+  - {title: Current, show: clean, behind: zeroed, lines: [{at: "=limit", label: limit}]}
+  - {title: RMS over 20 ms, show: rms}
