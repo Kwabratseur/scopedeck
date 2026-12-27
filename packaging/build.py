@@ -28,7 +28,7 @@ from scopedeck import __version__ as VERSION  # noqa: E402
 
 SUMMARY = "Front panel and test sequences for network oscilloscopes"
 URL = "https://github.com/Kwabratseur/scopedeck"
-MAINTAINER = "ScopeDeck contributors <noreply@example.org>"
+MAINTAINER = "Kwabratseur <6302538+Kwabratseur@users.noreply.github.com>"
 ARCH = {"AMD64": "x86_64", "arm64": "aarch64"}.get(platform.machine(), platform.machine())
 TOOL = "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{}.AppImage"
 

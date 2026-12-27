@@ -41,9 +41,10 @@ def plot_svg(plot, signals, width=900, height=250):
     out = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(plot["title"])}">']
     for v in ticks(low, high):
         out.append(f'<path d="M{left} {fy(v):.1f}H{width - right}" stroke="#dfe5e4"/>'
-                   f'<text x="{left - 8}" y="{fy(v) + 4:.1f}" text-anchor="end">{sequence.fmt(round(v, 12), plot["unit"])}</text>')
+                   f'<text x="{left - 8}" y="{fy(v) + 4:.1f}" text-anchor="end">{html.escape(sequence.fmt(round(v, 12), plot["unit"]))}</text>')
     for t in ticks(t0, t1, 8):
-        out.append(f'<text x="{min(fx(t), width - 24):.1f}" y="{height - 12}" text-anchor="middle">{sequence.fmt(round(t, 12), "s")}</text>')
+        out.append(f'<text x="{min(fx(t), width - 24):.1f}" y="{height - 12}" text-anchor="middle">'
+                   f'{html.escape(sequence.fmt(round(t, 12), "s"))}</text>')
     for env, colour, _ in main:
         xs = [fx(env["t0"] + i * env["dt"]) for i in range(len(env["lo"]))]
         if env["hi"]:
@@ -83,6 +84,7 @@ def build(run) -> str:
     plots = "".join(f"<h2>{e(p['title'])}</h2>{plot_svg(p, res['signals'])}" for p in res["plots"])
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(run.started))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{e(seq['name'])}, {when}</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{{font:16px/1.5 system-ui,sans-serif;color:#17252b;max-width:900px;margin:32px auto;padding:0 20px}}
 h1{{margin:0;font-size:28px;line-height:1.2}}h2{{font-size:18px;margin:28px 0 6px}}ul{{padding-left:20px;margin:8px 0}}
