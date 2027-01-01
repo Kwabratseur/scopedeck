@@ -1,6 +1,7 @@
 schema: 1
 id: supply-ripple
 name: Power supply ripple
+group: Power supplies
 about: Measures the ripple and noise on a direct-voltage supply, split into mains hum and switching noise.
 safety:
   - Use a short ground spring instead of the long ground lead, or the lead itself picks up noise.

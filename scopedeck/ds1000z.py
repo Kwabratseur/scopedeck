@@ -420,6 +420,7 @@ class DS1000Z:
         return Capture(pre["t0"], pre["dt"], {f"ch{channel}": Trace(
             np.frombuffer(data, dtype=np.uint8), pre["yinc"] / ratio, pre["yorig"] + pre["yref"])})
 
+    FINE_OFFSET, COARSE_SCALE = 2.0, 0.5  # volts at the BNC: larger shifts need at least this V/div
     CHUNK = 250_000  # most the scope returns per request in BYTE format
 
     def record(self, channels, progress=lambda f: None, cancelled=lambda: False) -> Capture:
@@ -482,6 +483,11 @@ class DS1000Z:
         """Smallest V/div at the BNC that shows ± full_scale."""
         need = full_scale / (ROWS / 2)
         return next((v for v in VOLT_STEPS if v >= need * 0.999), VOLT_STEPS[-1])
+
+    @staticmethod
+    def sample_rate(active: int) -> float:
+        """Highest samples per second with this many channels."""
+        return 1e9 / {0: 1, 1: 1, 2: 2}.get(active, 4)
 
     @staticmethod
     def time_step(span: float) -> float:

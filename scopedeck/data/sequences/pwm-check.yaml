@@ -1,0 +1,33 @@
+schema: 1
+id: pwm-check
+name: PWM signal
+group: Switches and digital signals
+about: Checks the frequency, duty cycle and levels of a PWM signal, for example for a motor, a fan, a servo or an LED.
+inputs:
+  pwm: {label: PWM signal, quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  supply: {label: Supply voltage, unit: V, default: 3.3, low: 0.5, high: 300}
+  freq: {label: Expected frequency, unit: Hz, default: 20000, low: 0.5, high: 10000000}
+  want: {label: Expected duty cycle, unit: "%", default: 50, low: 0.1, high: 99.9}
+  slack: {label: Allowed difference in duty cycle, unit: "%", default: 2, low: 0.01, high: 50}
+record: {span: "=24 / freq", points: 120000}
+steps:
+  - {id: main, do: Connect the probe to the PWM signal., demo: pwm-steady}
+measure:
+  f: {op: repeat_rate, of: pwm, label: Frequency, optional: true}
+  d: {op: duty, of: pwm, label: Duty cycle, optional: true}
+  on: {op: high_time, of: pwm, label: Time high, optional: true}
+  off: {op: low_time, of: pwm, label: Time low, optional: true}
+  wobble: {op: jitter, of: pwm, label: Variation of the period, optional: true}
+  high: {op: top_level, of: pwm, label: High level}
+  low: {op: base_level, of: pwm, label: Low level}
+signals:
+  volts: {op: scale, of: pwm, factor: 1, label: PWM}
+verdict:
+  - {if: high - low < supply / 2, status: fail, say: "There is no PWM signal here: the voltage stays between {low} and {high}."}
+  - {if: high - low >= supply / 2 and not f > 0, status: fail, say: "There is no full period in this recording. Check the expected frequency."}
+  - {if: abs(f / freq - 1) > 0.05, status: fail, say: "The frequency is {f} instead of {freq}."}
+  - {if: abs(d - want) > slack, status: fail, say: "The duty cycle is {d} instead of {want}."}
+  - {status: pass, otherwise: true, say: "{f} with a duty cycle of {d}, as expected."}
+plots:
+  - {title: PWM signal, show: volts}

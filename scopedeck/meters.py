@@ -38,7 +38,11 @@ class Edges:
 class Shape:
     """What the measurements need to know about a signal, each worked out once."""
 
-    def __init__(self, sig: Signal):
+    def __init__(self, sig: Signal, part=0.1):
+        """part: where an edge begins and ends, as a part of the amplitude."""
+        if not 0 < part < 0.5:
+            raise AnalysisError("An edge must begin between 0 and half of the amplitude.")
+        self.part = part
         if sig.y.size < 8:
             raise AnalysisError("There are too few points here.")
         self.sig, self.y = sig, sig.y
@@ -76,7 +80,7 @@ class Shape:
         if size <= 0 or self.hi - self.lo <= 10 * self.sig.step:
             raise AnalysisError("The signal is too small for this. Zoom in vertically.")
         y, dt, t0 = self.y, self.sig.dt, self.sig.t0
-        low, mid, high = base + 0.1 * size, base + 0.5 * size, base + 0.9 * size
+        low, mid, high = base + self.part * size, base + 0.5 * size, base + (1 - self.part) * size
         state = (y >= high).astype(np.int8) - (y <= low).astype(np.int8)
         known = np.flatnonzero(state)
         s = state[known]

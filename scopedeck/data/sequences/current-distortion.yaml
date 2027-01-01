@@ -1,0 +1,34 @@
+schema: 1
+id: current-distortion
+name: Distortion of a mains current
+group: Mains and leakage
+about: >
+  Chargers, LED lamps and dimmers do not draw a clean sine. This test shows how much of the current is at multiples of the
+  mains frequency. The third harmonic adds up in the neutral wire of a three-phase system.
+safety:
+  - Clamp around one insulated live wire, not around the whole cable.
+inputs:
+  current: {label: Current clamp, quantity: current, range: "=range", coupling: DC, bandwidth: 20M, probe: hantek-cc65-20a}
+params:
+  range: {label: Expected peak, unit: A, default: 1, choices: [0.1, 0.2, 0.5, 1, 2, 5, 10, 20]}
+  mains: {label: Mains frequency, unit: Hz, default: 50, choices: [50, 60]}
+  limit: {label: Mention distortion above, unit: "%", default: 30, low: 1, high: 300}
+record: {span: 0.6, points: 1200000}
+steps:
+  - {id: main, do: Zero the clamp and put it around the live wire. Switch the appliance on., demo: distorted}
+signals:
+  clean: {op: lowpass, of: current, cutoff: 5000}
+measure:
+  total: {op: rms, of: clean, label: Current}
+  peak: {op: peak, of: clean, label: Peak}
+  crest: {value: "peak / max(total, 1e-9)", label: Crest factor (1.41 for a sine)}
+  h1: {op: harmonic, of: clean, base: "=mains", order: 1, label: Basic frequency}
+  h3: {op: harmonic, of: clean, base: "=mains", order: 3, label: 3rd harmonic}
+  h5: {op: harmonic, of: clean, base: "=mains", order: 5, label: 5th harmonic}
+  h7: {op: harmonic, of: clean, base: "=mains", order: 7, label: 7th harmonic}
+  thd: {op: distortion, of: clean, base: "=mains", label: Distortion (THD)}
+verdict:
+  - {if: thd > limit, status: warn, say: "The distortion is {thd}. The 3rd harmonic is {h3}."}
+  - {status: pass, otherwise: true, say: "The distortion is {thd}."}
+plots:
+  - {title: Current, show: clean}

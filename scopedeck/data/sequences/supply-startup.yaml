@@ -1,6 +1,7 @@
 schema: 1
 id: supply-startup
 name: Power supply start-up
+group: Power supplies
 about: Records how a supply comes up, with its rise time, overshoot and settling time.
 inputs:
   out: {label: Supply output, quantity: voltage, range: "=nominal * 1.6", coupling: DC, bandwidth: 20M, probe: passive-10x}
@@ -17,7 +18,7 @@ record:
 steps:
   - {id: main, do: Connect the probe to the output and leave the supply off., armed: Switch the supply on., demo: startup}
 signals:
-  clean: {op: lowpass, of: out, cutoff: "=600 / span"}
+  clean: {op: smooth, of: out, cutoff: "=600 / span"}
 measure:
   level: {op: step_level, of: clean, label: End level}
   rise: {op: rise_time, of: clean, label: Rise time (10 to 90 %)}

@@ -1,0 +1,33 @@
+schema: 1
+id: contact-bounce
+name: Contact bounce
+group: Switches and digital signals
+about: >
+  A button, switch or relay contact makes and breaks several times before it rests. This test counts that and shows how long your
+  software or filter has to wait. Repeat it a few times, because every press is different.
+inputs:
+  contact: {label: Voltage over the contact, quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: 20M, probe: passive-10x}
+params:
+  supply: {label: Supply voltage, unit: V, default: 3.3, low: 0.5, high: 60}
+  wait: {label: Your waiting time, unit: s, default: 0.01, low: 0.000001, high: 1, hint: The debounce time you use now.}
+  span: {label: Recording time, unit: s, default: 0.06, low: 0.0001, high: 2}
+record:
+  span: "=span"
+  before: "=span / 6"
+  points: 1200000
+  trigger: {on: contact, level: "=supply / 2", edge: either}
+steps:
+  - {id: main, do: Put the contact in series with a resistor of about 10 kΩ to the supply and connect the probe to the contact., armed: Press or release the contact once., demo: bounce}
+signals:
+  volts: {op: scale, of: contact, factor: 1, label: Contact}
+measure:
+  count: {op: crossings, of: contact, level: "=supply / 2", label: Number of switches}
+  first: {op: first_crossing, of: contact, level: "=supply / 2", label: First switch at}
+  last: {op: last_crossing, of: contact, level: "=supply / 2", label: Last switch at}
+  bounce: {value: last - first, unit: s, label: Bounce time}
+verdict:
+  - {if: bounce > wait, status: fail, say: "The contact bounces for {bounce}, longer than your {wait}."}
+  - {if: count == 1, status: pass, say: No bounce in this recording.}
+  - {if: count > 1 and bounce <= wait, status: pass, say: "The contact switches {count} times in {bounce}. Your {wait} is long enough for this press."}
+plots:
+  - {title: Contact, show: volts}

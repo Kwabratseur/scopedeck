@@ -1,0 +1,40 @@
+schema: 1
+id: load-step
+name: Power supply with a sudden load
+group: Power supplies
+about: >
+  Switch a load on and see how the supply reacts - how far the voltage drops, how long it takes to recover and how much lower
+  it stays. A long recovery or ringing points at too little capacitance or a badly tuned control loop.
+inputs:
+  out: {label: Supply output, quantity: voltage, range: "=nominal * swing / 100", center: "=nominal", coupling: DC, bandwidth: 20M, probe: passive-10x}
+  load: {label: Load current, quantity: current, range: "=amps * 1.5", coupling: DC, bandwidth: 20M, probe: hantek-cc65-20a}
+params:
+  nominal: {label: Nominal voltage, unit: V, default: 5, low: 0.5, high: 60}
+  amps: {label: Load current, unit: A, default: 1, low: 0.01, high: 100}
+  swing: {label: Show a change of up to, unit: "%", default: 10, low: 1, high: 90, hint: Smaller shows finer detail.}
+  band: {label: Recovered within, unit: "%", default: 1, low: 0.1, high: 20}
+  most: {label: Largest allowed dip, unit: "%", default: 5, low: 0.1, high: 90}
+  span: {label: Recording time, unit: s, default: 0.012, low: 0.00001, high: 1}
+record:
+  span: "=span"
+  before: "=span / 6"
+  points: 600000
+  trigger: {on: load, level: "=amps / 2", edge: rising}
+steps:
+  - {id: main, do: Connect the probe to the output and clamp around one wire of the load. Leave the load off., armed: Switch the load on., demo: load-step}
+signals:
+  clean: {op: smooth, of: out, cutoff: "=2000 / span"}
+measure:
+  before: {op: mean, of: clean, to: "=-span / 50", label: Voltage without load}
+  low: {op: lowest, of: clean, label: Lowest voltage}
+  dip: {value: 100 * (before - low) / before, unit: "%", label: Dip}
+  recovery: {op: recovery_time, of: clean, band: "=nominal * band / 100", label: Recovery time}
+  after: {op: mean, of: clean, from: "=span * 0.7", label: Voltage with load}
+  drop: {value: 100 * (before - after) / before, unit: "%", label: Lasting drop}
+  current: {op: mean, of: load, from: "=span * 0.7", label: Load current}
+verdict:
+  - {if: dip > most, status: fail, say: "The voltage dips by {dip}, more than the allowed {most}."}
+  - {status: pass, otherwise: true, say: "The voltage dips by {dip} and recovers in {recovery}."}
+plots:
+  - {title: Output voltage, show: clean, behind: out, lines: [{at: "=nominal * (1 - most / 100)", label: lowest allowed}]}
+  - {title: Load current, show: load}

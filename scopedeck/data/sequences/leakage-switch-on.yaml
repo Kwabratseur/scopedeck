@@ -1,6 +1,7 @@
 schema: 1
 id: leakage-switch-on
 name: Earth leakage at switch-on
+group: Mains and leakage
 about: >
   Records the leakage current of a circuit or appliance from just before it is switched on, and
   compares its size and duration with the trip limits of a residual-current device (RCD).

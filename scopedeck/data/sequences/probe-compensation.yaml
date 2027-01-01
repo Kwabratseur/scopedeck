@@ -1,0 +1,32 @@
+schema: 1
+id: probe-compensation
+name: Adjust a 10× probe
+group: Scope and probes
+about: >
+  A 10× probe has a small trimmer that must match your scope. If it does not, every fast edge is drawn too high or too
+  rounded. This test uses the 1 kHz square wave from the two metal contacts on the front of the scope.
+inputs:
+  probe: {label: Probe to adjust, quantity: voltage, range: 2, center: 1.5, coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  limit: {label: Highest allowed error, unit: "%", default: 2, low: 0.5, high: 20}
+record:
+  span: 0.0012
+  before: 0.0002
+  points: 120000
+  trigger: {on: probe, level: 1.5, edge: rising}
+steps:
+  - {id: main, do: Set the probe to 10×. Put the tip on the test contact and the ground clip on the ground contact., armed: Waiting for the 1 kHz signal. Check the contacts if this takes long., demo: compensation}
+measure:
+  early: {op: mean, of: probe, from: 0.000004, to: 0.00002, label: Level just after the edge}
+  late: {op: mean, of: probe, from: 0.0004, to: 0.00048, label: Level at the end}
+  low: {op: mean, of: probe, from: -0.0001, to: -0.00002, label: Low level}
+  error: {value: 100 * (early - late) / (late - low), unit: "%", label: Error of the edge}
+signals:
+  clean: {op: smooth, of: probe, cutoff: 1000000}
+verdict:
+  - {if: late - low < 1, status: fail, say: "The signal of {late} is too small. Use the test contact of the scope and set the probe to 10×."}
+  - {if: late - low >= 1 and error > limit, status: warn, say: "The edge is {error} too high. Turn the trimmer a little and record again."}
+  - {if: late - low >= 1 and error < -limit, status: warn, say: "The edge is {error} too low. Turn the trimmer a little the other way and record again."}
+  - {status: pass, otherwise: true, say: "The probe is adjusted well: the error is {error}."}
+plots:
+  - {title: Test signal through the probe, show: clean, behind: probe}

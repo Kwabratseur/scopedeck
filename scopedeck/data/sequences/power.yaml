@@ -1,0 +1,39 @@
+schema: 1
+id: power
+name: Power and power factor
+group: Mains and leakage
+about: >
+  Measures watts, volt-amperes and the power factor from a voltage and a current. For mains, take the voltage from a small
+  transformer, such as a doorbell transformer, and enter how many times smaller its voltage is. A transformer shifts
+  the phase by a few degrees, which matters most at a low power factor.
+safety:
+  - Never clip the ground lead of a probe to mains. Use a transformer or a differential probe for the voltage.
+  - Clamp around one insulated live wire.
+inputs:
+  voltage: {label: Voltage, quantity: voltage, range: "=volts", coupling: DC, bandwidth: 20M, probe: passive-10x}
+  current: {label: Current, quantity: current, range: "=amps", coupling: DC, bandwidth: 20M, probe: hantek-cc65-20a}
+params:
+  volts: {label: Highest voltage at the probe, unit: V, default: 40, low: 0.001, high: 1000}
+  amps: {label: Highest current, unit: A, default: 5, low: 0.001, high: 1000}
+  factor: {label: Real voltage divided by measured voltage, default: 1, low: 0.001, high: 10000, hint: "230 V mains and 12 V from the transformer: 19.17. Direct measurement: 1."}
+record: {span: 0.24, points: 600000}
+steps:
+  - {id: main, do: Connect the voltage and clamp around the live wire. Switch the load on., demo: power}
+signals:
+  v: {op: scale, of: voltage, factor: "=factor", label: Voltage}
+  i: {op: lowpass, of: current, cutoff: 10000, label: Current}
+  p: {op: multiply, of: v, by: i, label: Power}
+measure:
+  urms: {op: rms, of: v, from: -0.1, to: 0.1, label: Voltage}
+  irms: {op: rms, of: i, from: -0.1, to: 0.1, label: Current}
+  real: {op: mean, of: p, from: -0.1, to: 0.1, label: Real power}
+  apparent: {value: urms * irms, unit: VA, label: Apparent power}
+  pf: {value: "real / max(apparent, 1e-12)", label: Power factor}
+  thd: {op: distortion, of: i, base: 50, label: Distortion of the current (50 Hz), optional: true}
+verdict:
+  - {if: real < 0, status: warn, say: "The power is negative. Turn the clamp around, unless this device supplies power."}
+  - {status: info, say: "{real} at a power factor of {pf}."}
+plots:
+  - {title: Power, show: p}
+  - {title: Voltage, show: v}
+  - {title: Current, show: i}

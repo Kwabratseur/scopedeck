@@ -1,0 +1,40 @@
+schema: 1
+id: switching-delay
+name: Switching delay
+group: Switches and digital signals
+about: >
+  Measures the time between a control signal and what it switches, such as the coil and the contact of a relay, or the gate and the
+  drain of a MOSFET. It works for both directions; the levels are found in the recording.
+safety:
+  - Both ground clips are connected to each other and to earth inside the scope. Clip them to the same point.
+inputs:
+  control: {label: Control signal, quantity: voltage, range: "=control_volts * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+  output: {label: Switched signal, quantity: voltage, range: "=output_volts * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  control_volts: {label: Control voltage, unit: V, default: 3.3, low: 0.1, high: 300}
+  output_volts: {label: Switched voltage, unit: V, default: 5, low: 0.1, high: 300}
+  edge: {label: Start at, default: rising, choices: [rising, falling]}
+  most: {label: Longest allowed delay, unit: s, default: 0.015, low: 0.00000001, high: 10}
+  span: {label: Recording time, unit: s, default: 0.03, low: 0.000001, high: 10}
+record:
+  span: "=span"
+  before: "=span / 6"
+  points: 600000
+  trigger: {on: control, level: "=control_volts / 2", edge: "=edge"}
+steps:
+  - {id: main, do: Connect one probe to the control signal and the other to the switched signal., armed: Switch it., demo: relay}
+measure:
+  start: {op: first_crossing, of: control, label: Control switches at}
+  reply: {op: first_crossing, of: output, label: Output switches at}
+  end: {op: last_crossing, of: output, label: Output is quiet at}
+  delay: {value: reply - start, unit: s, label: Delay}
+  bounce: {value: end - reply, unit: s, label: Bounce time}
+signals:
+  c: {op: scale, of: control, factor: 1, label: Control signal}
+  o: {op: scale, of: output, factor: 1, label: Switched signal}
+verdict:
+  - {if: delay < 0, status: warn, say: "The output switched before the control signal. Check which probe is on which channel."}
+  - {if: delay > most, status: fail, say: "The delay of {delay} is longer than the allowed {most}."}
+  - {status: pass, otherwise: true, say: "The output follows after {delay} and then bounces for {bounce}."}
+plots:
+  - {title: Both signals, show: [c, o]}

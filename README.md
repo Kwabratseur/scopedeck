@@ -5,9 +5,9 @@ measure and decode, and runs test sequences that set up the scope, guide you, re
 
 ![The scope view](docs/images/scope.png)
 
-> **Status: early version.** Connecting, the live view, the settings, reading the memory and choosing other trigger types have
-> been tried on a real DS1054Z. Not every detail of every trigger type has been checked there, and the test sequences have so
-> far only been run on the simulated scope. Please report what does and does not work on your hardware.
+> **Status: early version.** On a real DS1054Z the live view, the settings, reading the memory, other trigger types and the
+> test that calibrates a current probe have been tried. The other tests have been checked on a simulated scope, with signals whose
+> answer is known. Please report what does and does not work on your hardware.
 
 ## Why
 
@@ -48,14 +48,39 @@ Rigol's newer DHO scopes. How to read the scope's memory and convert it to volts
 
 ![A leakage test](docs/images/leakage.png)
 
-| Sequence | What it answers |
+| Scope and probes | What it answers |
+|---|---|
+| Adjust a 10× probe | Is the trimmer of my probe set right for this scope? |
+| Calibrate a current probe | How far off is my clamp? The correction is used in later tests. |
+| Calibrate a current probe with AC | The same for clamps that only see alternating current, and for use on mains. |
+| Check the scope itself | What is the smallest signal I can trust? |
+
+| Mains and leakage | What it answers |
 |---|---|
 | Earth leakage at switch-on | Can this appliance trip my RCD, and is there direct current in the leakage? |
 | Earth leakage in normal use | How much of the RCD rating does a running circuit use? |
 | Inrush current | How high is the switch-on peak, and what is its I²t? |
-| Power supply ripple | How much mains hum and switching noise is on the output? |
+| Power and power factor | How many watts and volt-amperes does it use? |
+| Distortion of a mains current | How strong are the harmonics of this charger or LED lamp? |
+
+| Power supplies | What it answers |
+|---|---|
 | Power supply start-up | What are the rise time, overshoot and settling time? |
-| Calibrate a current probe | How far off is my clamp? The correction is used in later tests. |
+| Power supply ripple | How much mains hum and switching noise is on the output? |
+| Power supply with a sudden load | How far does the output dip, and how fast does it recover? |
+| Voltage dip when a load starts | Does my microcontroller restart because its supply drops? |
+| Battery use per cycle | How much charge does one wake-up take, and how long does the battery last? |
+
+| Switches and digital signals | What it answers |
+|---|---|
+| Contact bounce | How long must my software wait after a button press? |
+| Switching delay | How long after the control signal does the relay or MOSFET switch? |
+| PWM signal | Are the frequency, duty cycle and levels right? |
+| Clock signal | Is the frequency right, and is it stable? |
+| Edge quality of a digital signal | How fast are the edges, and do they ring? |
+| Serial line (UART) | What is the real bit rate, and which bytes are sent? |
+| I²C bus | Which addresses answer, and are the pull-up resistors right? |
+| Find hum and noise | Is it mains hum, rectifier hum or something else? |
 
 A sequence is one readable YAML file. Copy one in the app with **Edit a copy**, or start from
 [Writing sequences](docs/writing-sequences.md). Probes are separate, so a sequence keeps working when you buy

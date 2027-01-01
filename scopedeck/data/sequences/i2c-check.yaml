@@ -1,0 +1,45 @@
+schema: 1
+id: i2c-check
+name: I²C bus
+group: Switches and digital signals
+about: >
+  Checks the levels, the speed and the edges of an I²C bus and shows which addresses answer. Slow rising edges mean that the pull-up
+  resistors are too large or the wires too long.
+inputs:
+  scl: {label: Clock (SCL), quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+  sda: {label: Data (SDA), quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  supply: {label: Supply voltage, unit: V, default: 3.3, low: 1, high: 12}
+  span: {label: Recording time, unit: s, default: 0.0024, low: 0.00001, high: 1}
+record:
+  span: "=span"
+  before: "=span / 20"
+  points: 600000
+  trigger: {on: sda, level: "=supply / 2", edge: falling}
+steps:
+  - {id: main, do: "Connect one probe to SCL and one to SDA, and both ground clips to the ground of the circuit.", armed: Let the circuit use the bus., demo: i2c}
+signals:
+  c: {op: scale, of: scl, factor: 1, label: SCL}
+  d: {op: scale, of: sda, factor: 1, label: SDA}
+decode:
+  bus: {kind: i2c, scl: scl, sda: sda, label: Messages on the bus}
+measure:
+  clock: {op: burst_rate, of: scl, label: Clock, optional: true}
+  rise_c: {op: edge_rise, of: scl, part: 0.3, label: Rise time of SCL (30 to 70 %), optional: true}
+  rise_d: {op: edge_rise, of: sda, part: 0.3, label: Rise time of SDA (30 to 70 %), optional: true}
+  low_c: {op: base_level, of: scl, label: Low level of SCL}
+  low_d: {op: base_level, of: sda, label: Low level of SDA}
+  high_c: {op: top_level, of: scl, label: High level of SCL}
+  high_d: {op: top_level, of: sda, label: High level of SDA}
+  answered: {count: bus, kind: address, label: Addresses that answered}
+  silent: {count: bus, kind: error, label: Addresses without an answer}
+  data: {count: bus, kind: data, label: Data bytes}
+verdict:
+  - {if: answered + silent == 0, status: fail, say: "There is no message in this recording. Check SCL and SDA, or record longer."}
+  - {if: silent > 0, status: fail, say: "{silent} times no device answered. Check the address, the supply and the wiring of that device."}
+  - {if: "max(low_c, low_d) > supply * 0.3 or min(high_c, high_d) < supply * 0.7", status: fail, say: "The levels are outside the limits of 30 and 70 % of the supply. Check the pull-up resistors and the supply."}
+  - {if: clock < 110000 and (rise_c > 0.000001 or rise_d > 0.000001), status: fail, say: "The edges rise too slowly for 100 kHz: {rise_c} and {rise_d}, at most 1 µs. Use smaller pull-up resistors."}
+  - {if: clock >= 110000 and (rise_c > 0.0000003 or rise_d > 0.0000003), status: fail, say: "The edges rise too slowly for 400 kHz: {rise_c} and {rise_d}, at most 300 ns. Use smaller pull-up resistors."}
+  - {status: pass, otherwise: true, say: "The bus is in order at {clock}. {answered} times a device answered."}
+plots:
+  - {title: Clock and data, show: [c, d]}

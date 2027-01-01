@@ -33,7 +33,7 @@ GOOD = textwrap.dedent("""
 def test_bundled_files_are_all_valid():
     found, broken = sequence.load_all()
     assert broken == []
-    assert len(found) == 6
+    assert len(found) == 22
     assert set(p["quantity"] for p in probes.load().values()) == {"current", "voltage"}
 
 

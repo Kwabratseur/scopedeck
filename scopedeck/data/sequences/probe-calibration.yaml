@@ -1,13 +1,15 @@
 schema: 1
 id: probe-calibration
 name: Calibrate a current probe
+group: Scope and probes
 about: >
   Compares a current probe with a current you know, and stores the correction with the probe.
   A 5 V supply through a 150 Ω resistor gives 33.3 mA. Measure the resistor and the voltage for the best result.
 inputs:
-  probe: {label: Probe to calibrate, quantity: current, range: "=known * 1.5", coupling: DC, bandwidth: 20M, probe: pico-ta189, needs_dc: true}
+  probe: {label: Probe to calibrate, quantity: current, range: "=known * turns * 1.5", coupling: DC, bandwidth: 20M, probe: pico-ta189, needs_dc: true}
 params:
   known: {label: Known direct current, unit: A, default: 0.0333, low: 0.0001, high: 100}
+  turns: {label: Turns through the jaws, default: 1, low: 1, high: 100, hint: "More turns make a small current easier to measure."}
 record: {span: 0.6, points: 1200000}
 steps:
   - {id: empty, do: Zero the probe. Close the jaws around the wire while the test current is off., demo: nothing}
@@ -18,12 +20,12 @@ signals:
 measure:
   shown: {op: mean, of: net, label: Shown by the probe}
   noise: {op: ripple_rms, of: slow, label: Remaining noise}
-  gain: {value: shown / known, label: Correction factor}
-  error: {value: 100 * (shown / known - 1), unit: "%", label: Difference}
+  gain: {value: shown / (known * turns), label: Correction factor}
+  error: {value: 100 * (shown / (known * turns) - 1), unit: "%", label: Difference}
 verdict:
   - {if: abs(error) > 20, status: fail, say: "The probe is {error} off. Check the range switch, the wiring and the current direction."}
   - {if: abs(error) <= 20 and abs(error) > 3, status: warn, say: "The probe is {error} off. Save the correction to use it in later tests."}
   - {status: pass, otherwise: true, say: "The probe agrees with the known current within 3 %."}
 save: {input: probe, probe_gain: gain}
 plots:
-  - {title: Current above the empty reading, show: slow, behind: net, lines: [{at: "=known", label: known current}]}
+  - {title: Current above the empty reading, show: slow, behind: net, lines: [{at: "=known * turns", label: known current}]}

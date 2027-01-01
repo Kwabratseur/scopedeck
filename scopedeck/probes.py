@@ -10,7 +10,7 @@ import yaml
 from . import paths, yamlish
 
 UNITS = {"current": "A", "voltage": "V"}
-DEFAULTS = {"gain_error": 0.0, "offset_error": 0.0, "bandwidth": None, "max": None, "jaw_mm": None,
+DEFAULTS = {"gain_error": 0.0, "offset_error": 0.0, "ac_error": 0.0, "bandwidth": None, "max": None, "jaw_mm": None,
             "dc": True, "note": "", "checked": ""}
 
 
@@ -30,7 +30,7 @@ def validate(raw) -> dict:
         raise ValueError("A probe id may contain only a-z, 0-9 and dashes.")
     if probe.get("quantity") not in UNITS:
         raise ValueError("quantity must be 'current' or 'voltage'.")
-    for key in ("volts_per_unit", "gain_error", "offset_error", "bandwidth", "max", "jaw_mm"):
+    for key in ("volts_per_unit", "gain_error", "offset_error", "ac_error", "bandwidth", "max", "jaw_mm"):
         if probe.get(key) in (None, ""):
             if key == "volts_per_unit":
                 raise ValueError("Fill in what the probe outputs per ampere or volt.")
@@ -85,15 +85,15 @@ def delete(probe_id):
     _store([p for p in _own() if p.get("id") != probe_id])
 
 
-def set_calibration(probe_id, gain):
-    """gain: what the probe shows divided by what really flows. None removes the calibration."""
+def set_calibration(probe_id, gain, ac=False):
+    """gain: what the probe shows divided by what really flows. None removes the calibration. ac: made with alternating current."""
     data = paths.load_json("calibrations.json", {})
     if gain is None:
         data.pop(probe_id, None)
     else:
         if not 0.5 < gain < 2:
             raise ValueError(f"A correction of {gain:.3g}× is not believable. Check the wiring and the probe range.")
-        data[probe_id] = {"gain": gain, "date": time.strftime("%Y-%m-%d")}
+        data[probe_id] = {"gain": gain, "date": time.strftime("%Y-%m-%d"), "ac": bool(ac)}
     paths.save_json("calibrations.json", data)
 
 

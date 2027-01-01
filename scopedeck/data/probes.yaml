@@ -3,6 +3,7 @@
 #   volts_per_unit  what the probe puts on the BNC for 1 A or 1 V at the tip
 #   gain_error      relative error from the data sheet (0.01 = 1 %)
 #   offset_error    constant error in A or V; disappears when a test zeroes the signal
+#   ac_error        extra constant error for alternating current; gone after calibrating with alternating current
 #   bandwidth       in Hz
 #   dc              false for transformer clamps, which cannot see direct current
 #   checked         where the numbers come from
@@ -52,11 +53,13 @@
   volts_per_unit: 0.1
   gain_error: 0.015
   offset_error: 0.005
+  ac_error: 0.03
   bandwidth: 2.0e+4
   max: 20
+  jaw_mm: 9
   dc: true
-  note: Set the switch to 1 mV/10 mA and zero it before each measurement.
-  checked: seller's specification (DC range)
+  note: Set the switch to 1 mV/10 mA and zero it before each measurement. Calibrate it with alternating current for a small AC leakage.
+  checked: Hantek and seller's specification, ±(1.5 % + 5 mA) DC and ±(2 % + 30 mA) AC
 - id: hantek-cc65-65a
   name: Hantek CC-65, 1 mV/100 mA range
   quantity: current

@@ -51,7 +51,7 @@ def write(value, bits, show):
     if show == "bin":
         return format(value, f"0{bits}b")
     if show == "text" and bits <= 8:
-        return chr(value) if 32 <= value < 127 else {10: "LF", 13: "CR", 9: "TAB", 0: "NUL"}.get(value, f"{value:02X}")
+        return chr(value) if 32 < value < 127 else {32: "␣", 10: "LF", 13: "CR", 9: "TAB", 0: "NUL"}.get(value, f"{value:02X}")
     return format(value, f"0{(bits + 3) // 4}X")
 
 
@@ -60,8 +60,8 @@ def _fine_enough(width, dt, what="bit"):
         raise AnalysisError(f"There are only {width / dt:.1f} points per {what}. Zoom in, or record with more memory.")
 
 
-def find_baud(logic):
-    """Bit rate from the shortest pulses, rounded to a usual rate when one is near."""
+def bit_time(logic):
+    """Duration of one bit, from the shortest pulses."""
     width = np.diff(logic.edges)
     if width.size < 6:
         raise AnalysisError("There are too few edges to find the bit rate.")
@@ -70,6 +70,12 @@ def find_baud(logic):
         n = np.round(width / bit)
         use = (n >= 1) & (n <= 10)
         bit = float(width[use].sum() / n[use].sum())
+    return bit
+
+
+def find_baud(logic):
+    """Bit rate, rounded to a usual rate when one is near."""
+    bit = bit_time(logic)
     near = min(STANDARD_BAUD, key=lambda b: abs(np.log(b * bit)))
     return near if abs(near * bit - 1) < 0.04 else int(round(1 / bit))
 

@@ -1,0 +1,44 @@
+schema: 1
+id: battery-cycle
+name: Battery use per cycle
+group: Power supplies
+about: >
+  For a sensor that sleeps and now and then wakes up. Put a small resistor in its supply wire. The test measures the charge of one
+  wake-up and estimates how long a battery lasts. The sleeping current is too small for a scope: measure it with a multimeter.
+safety:
+  - Put the resistor in the minus wire and the ground clip on the battery side.
+  - Only for battery-powered circuits. The ground clip connects the circuit to earth.
+inputs:
+  drop: {label: Voltage over the resistor, quantity: voltage, range: "=peak * ohms", coupling: DC, bandwidth: 20M, probe: direct}
+params:
+  ohms: {label: Resistor, unit: Ω, default: 1, low: 0.001, high: 1000}
+  peak: {label: Highest current, unit: A, default: 0.5, low: 0.00001, high: 10}
+  start: {label: Awake above, unit: A, default: 0.02, low: 0.000001, high: 10}
+  span: {label: Recording time, unit: s, default: 3, low: 0.001, high: 60, hint: Longer than one wake-up.}
+  interval: {label: Wakes up every, unit: s, default: 600, low: 0.01, high: 10000000}
+  sleep: {label: Sleeping current, unit: A, default: 0.00001, low: 0, high: 1}
+  battery: {label: Battery capacity, unit: Ah, default: 2, low: 0.001, high: 1000}
+record:
+  span: "=span"
+  before: "=span / 10"
+  points: 1200000
+  trigger: {on: drop, level: "=start * ohms", edge: rising}
+steps:
+  - {id: main, do: Connect the probe over the resistor., armed: Waiting until the device wakes up., demo: battery}
+signals:
+  raw: {op: scale, of: drop, factor: "=1 / ohms", unit: A}
+  zeroed: {op: zero, of: raw, until: "=-span / 50"}
+  current: {op: smooth, of: zeroed, cutoff: "=10000 / span"}
+measure:
+  charge: {op: integral, of: zeroed, label: Charge per wake-up}
+  use: {value: charge / 3600, unit: Ah, label: The same in ampere-hours}
+  awake: {op: longest_above, of: current, level: "=start", label: Longest time awake}
+  top: {op: highest, of: current, label: Highest current}
+  average: {value: charge / interval + sleep, unit: A, label: Average current}
+  days: {value: "battery * 3600 / max(average, 1e-12) / 86400", unit: days, label: Battery life in theory}
+  ending: {op: mean, of: current, from: "=span * 0.85", label: Current at the end}
+verdict:
+  - {if: ending > start / 2, status: warn, say: "The device was still awake at the end. Choose a longer recording time."}
+  - {if: ending <= start / 2, status: info, say: "One wake-up takes {use}. The battery would last {days}, without self-discharge."}
+plots:
+  - {title: Current while awake, show: current, behind: zeroed, lines: [{at: "=start", label: awake}]}

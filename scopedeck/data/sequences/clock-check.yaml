@@ -1,0 +1,32 @@
+schema: 1
+id: clock-check
+name: Clock signal
+group: Switches and digital signals
+about: >
+  Checks a clock or crystal oscillator - frequency, variation of the period and levels. The clock of a DS1000Z can itself be 25 ppm
+  off, so this finds a wrong or unstable clock, but it cannot adjust a good one.
+inputs:
+  clock: {label: Clock signal, quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  supply: {label: Supply voltage, unit: V, default: 3.3, low: 0.5, high: 60}
+  freq: {label: Expected frequency, unit: Hz, default: 1000000, low: 1, high: 50000000}
+  slack: {label: Allowed difference, unit: ppm, default: 100, low: 1, high: 100000, hint: 100 ppm is 0.01 %.}
+record: {span: "=1200 / freq", points: 1200000}
+steps:
+  - {id: main, do: "Connect the probe to the output of the clock. On a crystal itself, the probe can stop or shift it.", demo: clock}
+measure:
+  f: {op: repeat_rate, of: clock, label: Frequency, optional: true}
+  off: {value: (f / freq - 1) * 1000000, unit: ppm, label: Difference}
+  wobble: {op: jitter, of: clock, label: Variation of the period (RMS), optional: true}
+  d: {op: duty, of: clock, label: Duty cycle, optional: true}
+  high: {op: top_level, of: clock, label: High level}
+  low: {op: base_level, of: clock, label: Low level}
+signals:
+  volts: {op: scale, of: clock, factor: 1, label: Clock}
+verdict:
+  - {if: not f > 0, status: fail, say: "There is no clock here: the voltage stays between {low} and {high}."}
+  - {if: abs(off) > slack, status: fail, say: "The clock is {off} off: {f} instead of {freq}."}
+  - {if: abs(off) <= slack and slack < 30, status: warn, say: "The clock is within {slack}, but the scope itself is only accurate to 25 ppm."}
+  - {status: pass, otherwise: true, say: "{f}, which is {off} off."}
+plots:
+  - {title: Clock, show: volts}

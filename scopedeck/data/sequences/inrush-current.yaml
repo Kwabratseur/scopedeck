@@ -1,6 +1,7 @@
 schema: 1
 id: inrush-current
 name: Inrush current
+group: Mains and leakage
 about: Records the current peak when an appliance is switched on, and its I²t for choosing a fuse or breaker.
 safety:
   - Clamp around one insulated live wire, not around the whole cable.

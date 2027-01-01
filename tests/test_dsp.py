@@ -89,3 +89,13 @@ def test_envelope_keeps_a_single_sample_spike():
     s.y[12345] = 7
     env = dsp.envelope(s, bins=500)
     assert max(env["hi"]) == 7 and len(env["hi"]) <= 500
+
+
+def test_smooth_adds_no_overshoot():
+    y = np.r_[np.zeros(50_000), np.ones(50_000)]
+    sig = dsp.Signal(0, 1e-6, y)
+    assert dsp.smooth(sig, cutoff=2000).y.max() <= 1 + 1e-9
+    assert dsp.lowpass(sig, cutoff=2000).y.max() > 1.03
+    t = np.arange(100_000) * 1e-6
+    wave = dsp.smooth(dsp.Signal(0, 1e-6, np.sin(2 * np.pi * 2000 * t)), cutoff=2000)
+    assert wave.cut(0.02, 0.08).y.max() == pytest.approx(2 ** -0.5, rel=0.02)

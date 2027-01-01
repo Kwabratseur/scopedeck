@@ -1,0 +1,43 @@
+schema: 1
+id: uart-check
+name: Serial line (UART)
+group: Switches and digital signals
+about: Measures the real bit rate and the levels of a serial line and reads the bytes. It finds a wrong bit rate, swapped wires and weak levels.
+safety:
+  - Real RS232 has up to 15 V of both signs and rests low. Choose the supply voltage and the resting level to match.
+inputs:
+  line: {label: Serial line, quantity: voltage, range: "=supply * 1.3", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  supply: {label: Signal voltage, unit: V, default: 3.3, low: 0.5, high: 30}
+  baud: {label: Expected bit rate, unit: baud, default: 9600, low: 50, high: 10000000}
+  bits: {label: Data bits, default: 8, choices: [7, 8, 9]}
+  parity: {label: Parity, default: none, choices: [none, even, odd]}
+  idle: {label: Rests, default: high, choices: [high, low]}
+  show: {label: Show as, default: text, choices: [text, hex, dec]}
+record:
+  span: "=500 / baud"
+  before: "=20 / baud"
+  points: 1200000
+  trigger: {on: line, level: "=supply / 2", edge: either}
+steps:
+  - {id: main, do: "Connect the probe to the serial line, and the ground clip to the ground of the circuit.", armed: Let the device send something., demo: uart}
+signals:
+  volts: {op: scale, of: line, factor: 1, label: Serial line}
+decode:
+  bytes: {kind: uart, rx: line, baud: "=baud", bits: "=bits", parity: "=parity", idle: "=idle", show: "=show", label: Bytes on the line}
+measure:
+  rate: {op: bit_rate, of: line, label: Measured bit rate, optional: true}
+  off: {value: 100 * (rate / baud - 1), unit: "%", label: Difference}
+  good: {count: bytes, kind: data, label: Bytes read}
+  bad: {count: bytes, kind: error, label: Bytes with an error}
+  high: {op: top_level, of: line, label: High level}
+  low: {op: base_level, of: line, label: Low level}
+verdict:
+  - {if: high - low < supply / 2, status: fail, say: "There is no serial signal here: the voltage stays between {low} and {high}."}
+  - {if: abs(off) > 3, status: fail, say: "The line runs at {rate}, not at {baud}."}
+  - {if: bad > 0, status: fail, say: "{bad} bytes have an error. Check the data bits, the parity and the resting level."}
+  - {if: high - low >= supply / 2 and (high < supply * 0.7 or low > supply * 0.3), status: warn, say: "The levels are weak: {low} and {high}."}
+  - {if: good + bad == 0 and high - low >= supply / 2, status: fail, say: No bytes were recognised.}
+  - {status: pass, otherwise: true, say: "{good} bytes without errors at {rate}."}
+plots:
+  - {title: Serial line, show: volts}

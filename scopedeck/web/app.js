@@ -504,7 +504,7 @@ const saveTable = () => { const s = now(), q = recorded() ? `recorded=1&from=${s
 
 const probesChanged = r => { S.hello.probes = r.probes; paint(true); if (S.view === "tests") paintTests(); };
 function probesDialog() {
-  const line = p => el("tr", {}, el("td", {}, p.name, el("br"), el("small.soft", {}, `${si(p.volts_per_unit, "V")} per ${p.unit}, ±${+(p.gain_error * 100).toFixed(2)} % ±${si(p.offset_error, p.unit)}` + (p.calibration ? `, corrected ×${p.calibration.gain.toFixed(4)} on ${p.calibration.date}` : ""))),
+  const line = p => el("tr", {}, el("td", {}, p.name, el("br"), el("small.soft", {}, `${si(p.volts_per_unit, "V")} per ${p.unit}, ±${+(p.gain_error * 100).toFixed(2)} % ±${si(p.offset_error, p.unit)}` + (p.ac_error && !p.calibration?.ac ? `, ±${si(p.ac_error, p.unit)} extra for AC` : "") + (p.calibration ? `, corrected ×${p.calibration.gain.toFixed(4)} on ${p.calibration.date}` : ""))),
     el("td.n", {}, p.calibration && el("button.quiet", { onclick: attempt(async () => { probesChanged(await api("probes/uncalibrate", { id: p.id })); probesDialog(); }) }, "Remove correction"),
       el("button.quiet", { onclick: () => probeDialog(p) }, p.origin === "own" ? "Edit" : "Copy and edit"),
       p.origin === "own" && el("button.quiet", { onclick: attempt(async () => { probesChanged(await api("probes/delete", { id: p.id })); probesDialog(); }) }, "Delete")));
@@ -519,7 +519,7 @@ function probeDialog(p) {
   dialog(own ? "Edit probe" : "Add a probe", el("form", { onsubmit: attempt(async e => {
     e.preventDefault();
     const n = k => f[k].value.trim() ? parseSI(f[k].value) : null;
-    probesChanged(await api("probes/save", { ...(own ? { id: p.id } : {}), name: f.name.value, quantity: f.quantity.value, volts_per_unit: n("volts"), gain_error: (n("gain") || 0) / 100, offset_error: n("offset") || 0, bandwidth: n("band"), max: n("max"), dc: f.dc.checked, note: f.note.value, checked: "entered by hand" }));
+    probesChanged(await api("probes/save", { ...(own ? { id: p.id } : {}), name: f.name.value, quantity: f.quantity.value, volts_per_unit: n("volts"), gain_error: (n("gain") || 0) / 100, offset_error: n("offset") || 0, ac_error: p.ac_error || 0, bandwidth: n("band"), max: n("max"), dc: f.dc.checked, note: f.note.value, checked: "entered by hand" }));
     $("dlg").close();
   }) },
     field("name", "Name", own ? p.name : p.name ? p.name + " (own)" : "", null, { required: true, placeholder: "My clamp, 10 A range" }),
@@ -534,7 +534,7 @@ function probeDialog(p) {
 /* ---- tests ------------------------------------------------------------- */
 
 const WORD = { pass: "Passed", info: "Measured", warn: "Attention", fail: "Failed" };
-const currentTest = () => S.hello.sequences.find(t => t.id === S.test) || S.hello.sequences[0];
+const currentTest = () => S.hello.sequences.find(t => t.id === S.test) || S.hello.sequences.find(t => t.id === "probe-compensation") || S.hello.sequences[0];
 function formOf(t) {
   if (!S.forms[t.id]) S.forms[t.id] = { params: Object.fromEntries(Object.entries(t.params).map(([k, p]) => [k, p.default])),
     wiring: Object.fromEntries(Object.entries(t.inputs).map(([k, i]) => {
@@ -547,14 +547,20 @@ const active = () => !!(S.run && S.run.active);
 
 function paintTests() { paintList(); paintSide(); paintMain(); }
 
+/* The usual order, with groups of other people's tests at the end. */
+function TEST_GROUPS() {
+  const order = ["Scope and probes", "Mains and leakage", "Power supplies", "Switches and digital signals"], found = [...new Set(S.hello.sequences.filter(t => t.origin !== "own").map(t => t.group || "Other tests"))];
+  return [...order.filter(g => found.includes(g)), ...found.filter(g => !order.includes(g))];
+}
 function paintList() {
   const own = S.hello.sequences.filter(t => t.origin === "own"), item = t =>
     el("button.item", { "aria-current": String(!S.result && t.id === currentTest().id), disabled: active(), "data-key": "t" + t.id, onclick: () => { S.test = t.id; S.result = null; paintTests(); } }, t.name);
-  swap($("testlist"), [el("h3", {}, "Tests"), S.hello.sequences.filter(t => t.origin !== "own").map(item),
+  swap($("testlist"), [
+    S.hello.runs.length ? [el("h3", {}, "Results"), [...S.hello.runs].reverse().map(r => el("button.item", { "aria-current": String(S.result?.run === r.run), disabled: active(), "data-key": "r" + r.run, onclick: attempt(() => openResult(r.run)) },
+      r.name, el("small", {}, `${WORD[r.overall]}, ${new Date(r.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. ${r.headline}`)))] : null,
+    TEST_GROUPS().map(g => [el("h3", {}, g), S.hello.sequences.filter(t => t.origin !== "own" && (t.group || "Other tests") === g).map(item)]),
     own.length ? [el("h3", {}, "Your tests"), own.map(item)] : null,
     S.hello.broken.map(b => el("button.item", { onclick: () => editor(b.text, b.file) }, b.file, el("small", {}, "Contains a mistake"))),
-    el("h3", {}, "Results"), S.hello.runs.length ? [...S.hello.runs].reverse().map(r => el("button.item", { "aria-current": String(S.result?.run === r.run), disabled: active(), "data-key": "r" + r.run, onclick: attempt(() => openResult(r.run)) },
-      r.name, el("small", {}, `${WORD[r.overall]}, ${new Date(r.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. ${r.headline}`))) : el("small.soft", {}, "Results of this session appear here."),
     el("button.quiet", { style: "text-align:left", disabled: active(), onclick: openFile }, "Open a saved recording")]);
 }
 
@@ -650,6 +656,8 @@ function paintResult(box) {
     ...(r.verdict.length ? r.verdict : [{ status: "info", text: "Measured." }]).map(v => el(`div.note.big.${v.status}`, {}, v.text)),
     ...(r.warnings.length ? [el("div.note.warn", {}, el("h3", {}, "Check these first"), el("ul", {}, r.warnings.map(w => el("li", {}, w))))] : []),
     ...(r.save && S.conn && r.overall !== "fail" ? [el("div.acts", {}, el("button.go", { onclick: attempt(async () => { S.hello.probes = (await api("run/save-gain", { run: r.run })).probes; toast("Correction saved with the probe"); paintSide(); }) }, "Save the correction with this probe"))] : []),
+    ...r.decoded.filter(d => d.lanes.length).map(d => el("figure.fig", { style: "margin:0" }, el("h3", {}, d.label), d.lanes.map(l => [el("p.soft", { style: "margin:4px 0" }, `${l.name}, ${l.total} in total`),
+      el("div.bytes", {}, l.events.map(e => el("span.byte." + e.kind, { title: si(e.a, "s", 6) }, e.text)))]))),
     ...figs, el("p.soft", {}, "Drag across a graph to zoom in. Double-click to see everything again."),
     el("table", {}, el("tr", {}, el("th", {}, "Result"), el("th.n", {}, "Value"), el("th.n", {}, "Uncertainty")), r.results.map(m => el("tr", {}, el("td", {}, m.label, m.error && el("small.soft", {}, " " + m.error)), el("td.n", {}, el("b", {}, m.text)), el("td.n.soft", {}, m.spread_text ? "± " + m.spread_text : "")))),
     el("p.soft", {}, "The uncertainty adds the data sheet errors of the probe and the scope."),

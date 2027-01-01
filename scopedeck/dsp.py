@@ -24,6 +24,8 @@ class Signal:
     gain_error: float = 0.0  # relative, from the probe's data sheet
     offset_error: float = 0.0  # absolute, in `unit`
     step: float = 0.0  # smallest difference the converter can see, 0 when unknown
+    ac_error: float = 0.0  # extra constant error for alternating current, in `unit`
+    rounding: float = 0.0  # half a converter step when there is too little noise to average it away
 
     @property
     def t1(self):
@@ -47,7 +49,7 @@ def signal_op(func):
 
 
 def measure_op(unit="same", spread="gain"):
-    """unit: 'same', 's', 'Hz', '%', '' or 'squared·s'. spread: how probe error carries over."""
+    """unit: 'same', 's', 'Hz', '%', '', 'squared·s' or 'times second'. spread: how probe error carries over."""
 
     def wrap(func):
         MEASURE_OPS[func.__name__] = (func, unit, spread)
@@ -88,9 +90,8 @@ def subtract_mean_of(of, reference):
     return replace(of, y=of.y - reference.y.mean(), offset_error=0.0)
 
 
-@signal_op
-def lowpass(of, *, cutoff):
-    """Zero-phase low-pass. Averages neighbouring samples first, which also lowers noise."""
+def _filtered(of, cutoff, make):
+    """Average neighbouring samples first, which also lowers noise, then apply the kernel without delay."""
     fs = 1 / of.dt
     if cutoff <= 0:
         raise AnalysisError("The low-pass frequency must be above zero.")
@@ -100,17 +101,37 @@ def lowpass(of, *, cutoff):
     n = of.y.size // k
     y = of.y[: n * k].reshape(n, k).mean(axis=1) if k > 1 else of.y
     dt = of.dt * k
-    taps = int(11 / (cutoff * dt)) | 1
+    taps = int((11 if make is _sharp else 1.2) / (cutoff * dt)) | 1
     if y.size <= taps:
         raise AnalysisError(
             f"The recording is too short for a {cutoff:g} Hz low-pass. Record a longer time or raise the frequency.")
     m = np.arange(taps) - taps // 2
-    h = np.sinc(2 * cutoff * dt * m) * np.blackman(taps)
+    h = make(cutoff * dt * m, taps)
     h /= h.sum()
     padded = np.pad(y, taps // 2, mode="reflect")
     size = 1 << int(np.ceil(np.log2(padded.size + taps)))
     out = np.fft.irfft(np.fft.rfft(padded, size) * np.fft.rfft(h, size), size)
     return replace(of, t0=of.t0 + (k - 1) / 2 * of.dt, dt=dt, y=out[taps - 1: taps - 1 + y.size])
+
+
+def _sharp(x, taps):
+    return np.sinc(2 * x) * np.blackman(taps)
+
+
+def _gentle(x, taps):
+    return np.exp(-0.5 * (x * 2 * np.pi / np.sqrt(np.log(2))) ** 2)  # Gaussian, 3 dB down at the cutoff
+
+
+@signal_op
+def lowpass(of, *, cutoff):
+    """Low-pass with a sharp limit. It adds some 7 % overshoot to a steep step; use smooth for peaks and steps."""
+    return _filtered(of, cutoff, _sharp)
+
+
+@signal_op
+def smooth(of, *, cutoff):
+    """Gentle low-pass that never makes a peak higher or a dip deeper than it was."""
+    return _filtered(of, cutoff, _gentle)
 
 
 @signal_op
@@ -143,7 +164,7 @@ def rolling_rms(of, *, window):
 def rolling_mean(of, *, window):
     """Average over a sliding window: the direct-current part."""
     y, shift = _rolling(of.y, window, of.dt)
-    return replace(of, t0=of.t0 + shift, y=y)
+    return replace(of, t0=of.t0 + shift, y=y, ac_error=0.0)
 
 
 @signal_op
@@ -153,7 +174,8 @@ def absolute(of):
 
 @signal_op
 def scale(of, *, factor, unit=None):
-    return replace(of, y=of.y * factor, unit=unit or of.unit, offset_error=of.offset_error * abs(factor))
+    return replace(of, y=of.y * factor, unit=unit or of.unit, offset_error=of.offset_error * abs(factor),
+                   step=of.step * abs(factor), rounding=of.rounding * abs(factor), ac_error=of.ac_error * abs(factor))
 
 
 def _aligned(a, b):
@@ -183,23 +205,23 @@ def subtract(of, minus):
 # -- signal to number ---------------------------------------------------------
 
 
-@measure_op()
+@measure_op(spread="gain, ac")
 def highest(of):
     return of.y.max()
 
 
-@measure_op()
+@measure_op(spread="gain, ac")
 def lowest(of):
     return of.y.min()
 
 
-@measure_op()
+@measure_op(spread="gain, ac")
 def peak(of):
     """Largest distance from zero, in either direction."""
     return np.abs(of.y).max()
 
 
-@measure_op(spread="gain only")
+@measure_op(spread="gain only, ac")
 def peak_to_peak(of):
     return of.y.max() - of.y.min()
 
@@ -209,7 +231,7 @@ def mean(of):
     return of.y.mean()
 
 
-@measure_op()
+@measure_op(spread="gain, ac")
 def rms(of):
     return np.sqrt((of.y ** 2).mean())
 
@@ -271,7 +293,7 @@ def _component(of, freq):
     return np.hypot(a, b) / np.sqrt(2)
 
 
-@measure_op(spread="gain only")
+@measure_op(spread="gain only, ac")
 def harmonic(of, *, base=50.0, order=1):
     """RMS of one harmonic."""
     return _component(of, base * order)

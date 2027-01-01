@@ -6,9 +6,17 @@ import math
 import operator
 import re
 
+import numpy as np
 import yaml
 
-from . import dsp, paths, probes, yamlish
+from . import (
+    blocks,  # noqa: F401, adds its measuring blocks
+    decode,
+    dsp,
+    paths,
+    probes,
+    yamlish,
+)
 from .dsp import AnalysisError, Signal
 
 SCHEMA = 1
@@ -112,12 +120,13 @@ def fmt(value, unit="", digits=3):
 
 # -- reading and checking ------------------------------------------------------
 
-_TOP = {"schema", "id", "name", "about", "safety", "inputs", "params", "record", "steps", "signals", "measure",
+_TOP = {"schema", "id", "name", "group", "about", "decode", "safety", "inputs", "params", "record", "steps", "signals", "measure",
         "verdict", "plots", "save"}
-_INPUT = {"label", "quantity", "range", "coupling", "bandwidth", "channel", "probe", "needs_dc"}
+_INPUT = {"label", "quantity", "range", "center", "coupling", "bandwidth", "channel", "probe", "needs_dc"}
 _PARAM = {"label", "unit", "default", "choices", "low", "high", "hint"}
 _RECORD = {"span", "before", "points", "trigger"}
 _TRIGGER = {"on", "level", "edge"}
+EDGES = ("rising", "falling", "either")
 _STEP = {"id", "do", "armed", "when", "range", "span", "before", "demo"}
 _PLOT = {"title", "show", "behind", "lines"}
 _VERDICT = {"if", "status", "say", "otherwise"}
@@ -156,9 +165,9 @@ def parse(text: str) -> dict:
     _need(raw["schema"] == SCHEMA, f"schema {raw['schema']} is not supported; this version reads schema {SCHEMA}")
     _need(isinstance(raw["id"], str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", raw["id"]),
           "id may contain only a-z, 0-9 and dashes")
-    seq = {"about": "", "safety": [], "params": {}, "verdict": [], "plots": [], "save": None, **raw}
+    seq = {"about": "", "group": "", "decode": {}, "safety": [], "params": {}, "verdict": [], "plots": [], "save": None, **raw}
     seq["steps"] = raw.get("steps") or [{"id": "main"}]
-    for key in ("inputs", "params", "signals", "measure"):
+    for key in ("inputs", "params", "signals", "measure", "decode"):
         _need(isinstance(seq[key], dict), f"{key} must contain named entries")
     _need(seq["inputs"], "inputs: at least one is needed")
     _need(len(seq["inputs"]) <= 4, "inputs: at most four")
@@ -190,7 +199,9 @@ def parse(text: str) -> dict:
         _need(item["coupling"] in ("DC", "AC"), f"{where}: coupling must be DC or AC")
         _need(item["bandwidth"] in ("OFF", "20M"), f"{where}: bandwidth must be 20M or OFF")
         _need(item["channel"] in (1, 2, 3, 4), f"{where}: channel must be 1 to 4")
+        item.setdefault("center", 0)
         _expr(where + ".range", item["range"], known)
+        _expr(where + ".center", item["center"], known)
 
     rec = seq["record"]
     _keys("record", rec, _RECORD, ("span",))
@@ -202,8 +213,9 @@ def parse(text: str) -> dict:
         _keys("record.trigger", rec["trigger"], _TRIGGER, ("on", "level"))
         rec["trigger"].setdefault("edge", "rising")
         _need(rec["trigger"]["on"] in seq["inputs"], "record.trigger.on must name one of the inputs")
-        _need(rec["trigger"]["edge"] in ("rising", "falling", "either"),
-              "record.trigger.edge must be rising, falling or either")
+        edge = rec["trigger"]["edge"]
+        _expr("record.trigger.edge", edge, known)
+        _need(edge in EDGES or str(edge).startswith("="), "record.trigger.edge must be rising, falling or either")
         _expr("record.trigger.level", rec["trigger"]["level"], known)
 
     seen = set()
@@ -244,6 +256,21 @@ def parse(text: str) -> dict:
         check_block(where, item, dsp.SIGNAL_OPS[item["op"]], {"label"})
         signals.add(name)
 
+    for name, item in seq["decode"].items():
+        where = f"decode.{name}"
+        _id(where, name)
+        _need(isinstance(item, dict) and item.get("kind") in decode.DECODERS,
+              f"{where}: kind must be one of {', '.join(decode.DECODERS)}")
+        kind = decode.DECODERS[item["kind"]]
+        lines, settings = [f["id"] for f in kind["inputs"]], [f["id"] for f in kind["params"]]
+        _keys(where, item, {"kind", "label", *lines, *settings}, [f["id"] for f in kind["inputs"] if not f.get("optional")])
+        for key in lines:
+            _need(key not in item or item[key] in signals, f"{where}.{key}: there is no signal called {item.get(key)!r}")
+        for key in settings:
+            _expr(f"{where}.{key}", item.get(key), known)
+        if not any(str(item.get(key)).startswith("=") for key in settings):
+            _decoder(where, item, {})
+
     for name, item in seq["measure"].items():
         where = f"measure.{name}"
         _id(where, name)
@@ -252,6 +279,11 @@ def parse(text: str) -> dict:
         if "value" in item:
             _keys(where, item, {"value", "label", "unit"}, ("label",))
             _expr(where, "=" + str(item["value"]).lstrip("="), known)
+        elif "count" in item:
+            _keys(where, item, {"count", "kind", "equals", "label"}, ("label",))
+            _need(item["count"] in seq["decode"], f"{where}.count: there is no decoder called {item['count']!r}")
+            _need(item.get("kind") in (None, *EVENTS), f"{where}.kind must be one of {', '.join(EVENTS)}")
+            _expr(f"{where}.equals", item.get("equals"), known)
         else:
             _need(item.get("op") in dsp.MEASURE_OPS,
                   f"{where}: op must be one of {', '.join(sorted(dsp.MEASURE_OPS))}")
@@ -282,10 +314,30 @@ def parse(text: str) -> dict:
         seq["plots"] = [{"title": n, "show": [n], "lines": []} for n in list(seq["signals"])[:2]]
 
     if seq["save"]:
-        _keys("save", seq["save"], {"probe_gain", "input"}, ("probe_gain", "input"))
+        _keys("save", seq["save"], {"probe_gain", "input", "ac"}, ("probe_gain", "input"))
         _need(seq["save"]["input"] in seq["inputs"], "save.input must name one of the inputs")
         _need(seq["save"]["probe_gain"] in seq["measure"], "save.probe_gain must name a measurement")
     return seq
+
+
+EVENTS = ("data", "address", "mark", "error")
+
+
+def _decoder(where, item, names):
+    """The settings of a decoder as decode.run wants them, with the signal names of this sequence."""
+    kind = decode.DECODERS[item["kind"]]
+    setup = {"kind": item["kind"]}
+    for field in kind["inputs"]:
+        setup[field["id"]] = decode.SOURCES[0] if field["id"] in item else ""
+    for field in kind["params"]:
+        if field["id"] in item:
+            value = resolve(item[field["id"]], names)
+            setup[field["id"]] = None if not field.get("options") and not value else value
+    try:
+        setup = decode.clean(setup)
+    except (ValueError, TypeError) as exc:
+        raise SequenceError(f"{where}: {exc}") from None
+    return {**setup, **{f["id"]: item.get(f["id"], "") for f in kind["inputs"]}}
 
 
 def load_all():
@@ -374,9 +426,13 @@ def evaluate(seq, captures, params, wiring, probe_list):
             probe = probe_list[wiring[name]["probe"]]
             trace = cap.traces[f"ch{wiring[name]['channel']}"]
             # Calibrating against a known current covers probe and scope together; 1 % is what we assume remains.
-            gain_error = 0.01 if probe.get("calibration") else probe["gain_error"] + trace.error
-            sig = Signal(cap.t0, cap.dt, trace.volts() / probes.volts_per_unit(probe), probe["unit"],
-                         gain_error, probe["offset_error"])
+            calibration = probe.get("calibration") or {}
+            gain_error = 0.01 if calibration else probe["gain_error"] + trace.error
+            volts = probes.volts_per_unit(probe)
+            step_size = abs(trace.gain / volts)
+            steady = np.count_nonzero(trace.codes[1:] != trace.codes[:-1]) < 0.05 * trace.codes.size
+            sig = Signal(cap.t0, cap.dt, trace.volts() / volts, probe["unit"], gain_error, probe["offset_error"], step_size,
+                         0.0 if calibration.get("ac") else probe.get("ac_error", 0.0), step_size / 2 if steady else 0.0)
             signals[f"{step['id']}.{name}"] = sig
             if len(seq["steps"]) == 1:
                 signals[name] = sig
@@ -404,24 +460,44 @@ def evaluate(seq, captures, params, wiring, probe_list):
         except AnalysisError as exc:
             raise AnalysisError(f"Cannot make “{name}”. {_plain(str(exc))}") from None
 
+    decoded = {}
+    for name, item in seq["decode"].items():
+        try:
+            decoded[name] = decode.run(_decoder(f"decode.{name}", item, names), signals)
+        except AnalysisError as exc:
+            warnings.append(f"Decoding was not possible. {_plain(str(exc))}")
+            decoded[name] = []
+
     results = []
     for name, item in seq["measure"].items():
         row = {"id": name, "label": item.get("label"), "spread": None, "error": None}
         if "value" in item:
-            row["value"] = float(calculate(str(item["value"]).lstrip("="), names))
+            try:
+                row["value"] = float(calculate(str(item["value"]).lstrip("="), names))
+            except AnalysisError as exc:  # usually a division by zero: show a dash, let the verdict explain
+                row["value"], row["error"] = math.nan, str(exc)
             row["unit"] = item.get("unit", "")
+        elif "count" in item:
+            wanted = resolve(item.get("equals"), names)
+            row["unit"] = ""
+            row["value"] = float(sum(1 for _, events in decoded[item["count"]] for e in events
+                                     if item.get("kind") in (None, e["kind"]) and wanted in (None, e["value"])))
         else:
             func, unit, spread = dsp.MEASURE_OPS[item["op"]]
             sig = signals[item["of"]]
             args = {k: resolve(item[k], names) for k in dsp.arguments(func)[0] if k in item}
-            row["unit"] = {"same": sig.unit, "squared·s": f"{sig.unit}²s"}.get(unit, unit)
+            row["unit"] = {"same": sig.unit, "squared·s": f"{sig.unit}²s",
+                           "times second": f"{sig.unit}s"}.get(unit, unit)
             try:
                 if "from" in item or "to" in item:
                     sig = sig.cut(resolve(item.get("from"), names), resolve(item.get("to"), names))
                 row["value"] = float(func(sig, **args))
                 size = abs(row["value"])
-                row["spread"] = {"gain": size * sig.gain_error + sig.offset_error, "gain only": size * sig.gain_error,
-                                 "double": 2 * size * sig.gain_error}.get(spread) or None
+                rule, _, ac = spread.partition(", ")
+                row["spread"] = ({"gain": size * sig.gain_error + sig.offset_error, "gain only": size * sig.gain_error,
+                                  "double": 2 * size * sig.gain_error}.get(rule, 0) + (sig.ac_error if ac else 0)) or None
+                if row["spread"] and unit == "same":
+                    row["spread"] += sig.rounding
             except AnalysisError as exc:
                 if not item.get("optional"):
                     raise AnalysisError(f"Cannot measure “{item.get('label') or name}”. {_plain(str(exc))}") from None
@@ -455,4 +531,7 @@ def evaluate(seq, captures, params, wiring, probe_list):
               "lines": [{"at": float(resolve(line["at"], names)), "label": fill(line.get("label", ""))}
                         for line in p["lines"]]} for p in seq["plots"]]
     return {"signals": signals, "results": results, "verdict": verdict, "overall": overall,
-            "warnings": list(dict.fromkeys(warnings)), "plots": plots}
+            "warnings": list(dict.fromkeys(warnings)), "plots": plots,
+            "decoded": [{"label": item.get("label") or decode.DECODERS[item["kind"]]["name"],
+                         "lanes": [{"name": lane, "total": len(events), "events": events[:400]} for lane, events in decoded[name]]}
+                        for name, item in seq["decode"].items()]}

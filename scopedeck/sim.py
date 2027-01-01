@@ -119,6 +119,37 @@ def _pwm(t):
     return 12 * (((t * 20e3) % 1) < 0.5 + 0.35 * np.sin(TAU * 50 * t))
 
 
+def _compensation(t):
+    """A 1 kHz, 3 V square wave through a probe that is adjusted 8 % too far."""
+    x = (t * 1000) % 1
+    high, since = x < 0.5, (x % 0.5) / 1000
+    return 3.0 * high + np.where(high, 1, -1) * 0.24 * np.exp(-since / 80e-6)
+
+
+def _dip(t):
+    p = np.clip(t, 0, None)
+    return 3.3 - (t >= 0) * 0.5 * np.exp(-p / 0.004) * (1 - np.exp(-(p + 1e-4) / 2e-4))
+
+
+def _bounce(times, high, low):
+    """A contact that starts at `high` and changes over at every time."""
+    times = np.asarray(times)
+    return lambda t: np.where(np.searchsorted(times, t, side="right") % 2 == 1, low, high).astype(float)
+
+
+def _edge(t):
+    """500 kHz with 20 ns edges that ring at 25 MHz."""
+    x = (t * 500e3) % 1
+    high, since = x < 0.5, (x % 0.5) / 500e3
+    slope = np.clip(since / 20e-9, 0, 1)
+    ring = (since > 20e-9) * 0.8 * np.exp(-(since - 20e-9) / 6e-8) * np.sin(TAU * 25e6 * (since - 20e-9))
+    return np.where(high, 3.3 * slope + ring, 3.3 * (1 - slope) - ring)
+
+
+def _battery(t):
+    return (t >= 0) * (t < 1.5) * 0.08 + (t >= 0.5) * (t < 0.55) * 0.22
+
+
 SCENES = {
     # per scene: channel -> function of time giving amperes or volts at the probe tip
     "bench": {1: lambda t: _mains(t, 0.012) + 0.002 * np.sin(TAU * 150 * t),
@@ -136,6 +167,19 @@ SCENES = {
     "mains": {1: lambda t: _mains(t, 230) + _mains(5 * t, 4), 2: lambda t: _mains(t, 2.1, -0.6) + _mains(3 * t, 0.7, -1.2)},
     "pwm": {1: _pwm},
     "nothing": {},
+    "known-alternating": {1: lambda t: _mains(t, 0.0309)},
+    "compensation": {1: _compensation},
+    "dip": {1: _dip},
+    "load-step": {1: lambda t: 5 - (t >= 0) * (0.05 + 0.3 * np.exp(-np.clip(t, 0, None) / 5e-4)), 2: lambda t: 0.1 + (t >= 0) * 1.0},
+    "battery": {1: _battery},
+    "power": {1: lambda t: _mains(t, 12), 2: lambda t: _mains(t, 2.1, -0.6) + _mains(3 * t, 0.7, -1.2)},
+    "distorted": {1: lambda t: _mains(t, 0.1) - _mains(3 * t, 0.07) + _mains(5 * t, 0.04) - _mains(7 * t, 0.02)},
+    "relay": {1: lambda t: (t >= 0) * 3.3, 2: _bounce([7.2e-3, 7.35e-3, 7.6e-3, 7.7e-3, 7.9e-3], 0, 5)},
+    "bounce": {1: _bounce([0, 3e-4, 5e-4, 1.1e-3, 1.2e-3, 2e-3, 2.05e-3], 3.3, 0)},
+    "edge": {1: _edge},
+    "pwm-steady": {1: lambda t: 3.3 * (((t * 20e3) % 1) < 0.5)},
+    "clock": {1: lambda t: 1.65 + 1.65 * np.clip(8 * np.sin(TAU * 1.00004e6 * t), -1, 1)},
+    "hum": {1: lambda t: _mains(t, 0.006) + _mains(2 * t, 0.002)},
     "known-current": {1: lambda t: np.full_like(t, 0.0333)},
 }
 

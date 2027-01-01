@@ -182,7 +182,7 @@ class App:
 
     @staticmethod
     def describe(seq):
-        return {**{k: seq.get(k) for k in ("id", "name", "about", "safety", "inputs", "params", "steps", "origin", "text")},
+        return {**{k: seq.get(k) for k in ("id", "name", "group", "about", "safety", "inputs", "params", "steps", "origin", "text")},
                 "analysis_params": sequence.analysis_params(seq)}
 
     def live(self, gate=None, selected="ch1", band=(None, None)):
@@ -360,7 +360,7 @@ class App:
         res = run.result
         ranges = [(s.t0, s.t1) for p in res["plots"] for s in [res["signals"][p["show"][0]]]]
         return {**self.summary(run_id), "results": res["results"], "verdict": res["verdict"],
-                "warnings": res["warnings"], "plots": res["plots"], "params": run.params, "wiring": run.wiring,
+                "warnings": res["warnings"], "plots": res["plots"], "decoded": res["decoded"], "params": run.params, "wiring": run.wiring,
                 "from": min(a for a, _ in ranges), "to": max(b for _, b in ranges), "save": run.seq["save"],
                 "sequence_view": self.describe(run.seq)}
 
@@ -390,7 +390,7 @@ class App:
         probe = run.probes[run.wiring[run.seq["save"]["input"]]["probe"]]
         # The run already used any earlier correction, so the new one stacks on top of it.
         earlier = (probe.get("calibration") or {}).get("gain", 1.0)
-        probes.set_calibration(probe["id"], gain * earlier)
+        probes.set_calibration(probe["id"], gain * earlier, run.seq["save"].get("ac", False))
         return {"probes": list(probes.load().values())}
 
     def open_recording(self, blob):

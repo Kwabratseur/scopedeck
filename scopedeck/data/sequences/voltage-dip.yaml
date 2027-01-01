@@ -1,0 +1,36 @@
+schema: 1
+id: voltage-dip
+name: Voltage dip when a load starts
+group: Power supplies
+about: >
+  Records how far a supply voltage drops when something starts, such as Wi-Fi, a relay or a motor. Short dips are a common
+  reason why a microcontroller restarts, and a multimeter does not show them.
+safety:
+  - Use a short ground lead, close to the chip that restarts.
+inputs:
+  supply: {label: Supply voltage, quantity: voltage, range: "=nominal * 0.45", center: "=nominal", coupling: DC, bandwidth: 20M, probe: passive-10x}
+params:
+  nominal: {label: Nominal voltage, unit: V, default: 3.3, low: 0.5, high: 60}
+  lowest: {label: Lowest allowed voltage, unit: V, default: 3, low: 0.1, high: 60}
+  start: {label: Start recording at a drop of, unit: "%", default: 4, low: 1, high: 40}
+  span: {label: Recording time, unit: s, default: 0.06, low: 0.00001, high: 2}
+record:
+  span: "=span"
+  before: "=span / 6"
+  points: 1200000
+  trigger: {on: supply, level: "=nominal * (1 - start / 100)", edge: falling}
+steps:
+  - {id: main, do: Connect the probe to the supply of the circuit., armed: "Start the load. If nothing happens, the voltage did not drop far enough to start the recording.", demo: dip}
+signals:
+  clean: {op: smooth, of: supply, cutoff: "=3000 / span"}
+measure:
+  before: {op: mean, of: clean, to: "=-span / 50", label: Voltage before}
+  low: {op: lowest, of: clean, label: Lowest voltage}
+  drop: {value: before - low, unit: V, label: Dip}
+  below: {op: longest_below, of: clean, level: "=lowest", label: Time below the limit}
+  after: {op: step_level, of: clean, label: Voltage at the end, optional: true}
+verdict:
+  - {if: low < lowest, status: fail, say: "The voltage drops to {low}, below the limit of {lowest}, for {below}."}
+  - {status: pass, otherwise: true, say: "The voltage drops by {drop} to {low} and stays above {lowest}."}
+plots:
+  - {title: Supply voltage, show: clean, behind: supply, lines: [{at: "=lowest", label: lowest allowed}]}

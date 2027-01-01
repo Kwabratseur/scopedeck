@@ -1,0 +1,31 @@
+schema: 1
+id: hum
+name: Find hum and noise
+group: Switches and digital signals
+about: >
+  Splits the disturbance on a signal into mains hum, rectifier hum and the rest. Hum at the mains frequency usually comes from wiring
+  or a ground loop, twice that frequency from a rectifier, and the rest from switching supplies or the circuit itself.
+inputs:
+  line: {label: Signal with the disturbance, quantity: voltage, range: "=range", coupling: AC, bandwidth: 20M, probe: direct}
+params:
+  range: {label: Expected peak, unit: V, default: 0.1, choices: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5]}
+  mains: {label: Mains frequency, unit: Hz, default: 50, choices: [50, 60]}
+  limit: {label: Highest allowed disturbance, unit: V, default: 0.01, low: 0.000001, high: 10, hint: RMS.}
+record: {span: 0.6, points: 1200000}
+steps:
+  - {id: main, do: Connect the signal. Leave out the wanted signal if you can., demo: hum}
+signals:
+  slow: {op: lowpass, of: line, cutoff: 1000}
+measure:
+  total: {op: ripple_rms, of: line, label: Total disturbance}
+  one: {op: harmonic, of: line, base: "=mains", order: 1, label: Mains hum}
+  two: {op: harmonic, of: line, base: "=mains", order: 2, label: Rectifier hum}
+  three: {op: harmonic, of: line, base: "=mains", order: 3, label: 3rd harmonic of mains}
+  rest: {value: "sqrt(max(0, total * total - one * one - two * two - three * three))", unit: V, label: Everything else}
+verdict:
+  - {if: total > limit, status: fail, say: "The disturbance of {total} is above the limit of {limit}."}
+  - {if: "one >= max(two, rest)", status: info, say: "Most of it is mains hum ({one}). Check the grounding, and keep signal wires away from mains."}
+  - {if: "two > max(one, rest)", status: info, say: "Most of it is rectifier hum ({two}). Check the smoothing capacitor of the supply."}
+  - {if: "rest > max(one, two)", status: info, say: "Most of it is not hum ({rest}). Look at the spectrum in the recording view to find the source."}
+plots:
+  - {title: Disturbance below 1 kHz, show: slow, behind: line}

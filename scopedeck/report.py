@@ -82,6 +82,11 @@ def build(run) -> str:
     verdict = "".join(f'<li style="color:{INK[v["status"]]}">{e(v["text"])}</li>' for v in res["verdict"])
     notes = "".join(f"<li>{e(w)}</li>" for w in res["warnings"])
     plots = "".join(f"<h2>{e(p['title'])}</h2>{plot_svg(p, res['signals'])}" for p in res["plots"])
+    decoded = "".join(
+        f"<h2>{e(d['label'])}</h2>" + "".join(
+            f"<p class=s>{e(lane['name'])}, {lane['total']} in total</p><p class=b>"
+            + "".join(f"<span>{e(x['text'])}</span>" for x in lane["events"]) + "</p>" for lane in d["lanes"])
+        for d in res["decoded"] if d["lanes"])
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(run.started))
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>{e(seq['name'])}, {when}</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -92,10 +97,11 @@ h1{{margin:0;font-size:28px;line-height:1.2}}h2{{font-size:18px;margin:28px 0 6p
 td{{border-bottom:1px solid #dfe5e4;padding:5px 12px 5px 0}}.n{{text-align:right;font-variant-numeric:tabular-nums}}
 svg{{width:100%;height:auto;font-size:12px;fill:#55666c}}svg polyline{{fill:none}}.legend span{{margin-right:18px;font-size:14px}}
 .legend i{{display:inline-block;width:18px;height:4px;margin-right:6px;vertical-align:middle}}.s{{color:#55666c;font-size:14px}}
+.b span{{display:inline-block;background:#eef3f2;border-radius:3px;padding:0 6px;margin:0 3px 3px 0}}
 @media print{{body{{margin:0}}h2,svg,table{{break-inside:avoid}}}}</style>
 <h1>{e(seq['name'])}</h1><p class="s">{when}</p>
 <p class="o">{WORDS[res['overall']]}</p><ul>{verdict}</ul>
 {'<h2>Check these first</h2><ul>' + notes + '</ul>' if notes else ''}
-<h2>Results</h2><table>{rows}</table>{plots}<h2>Setup</h2><table>{setup}</table>
+<h2>Results</h2><table>{rows}</table>{decoded}{plots}<h2>Setup</h2><table>{setup}</table>
 <p class="s">± adds the data sheet errors of the probe and the scope. It is not a calibration certificate.
 Made with {APP_NAME} {__version__}.</p></html>"""

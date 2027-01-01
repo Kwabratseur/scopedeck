@@ -45,13 +45,17 @@ def configure(scope, seq, step, params, wiring, probe_list):
         full = float(sequence.resolve(step.get("range", item["range"]), params))
         if not full > 0:
             raise ValueError(f"{item['label']}: the range must be above zero")
-        if probe["max"] and full > probe["max"]:
+        center = float(sequence.resolve(item["center"], params))
+        if probe["max"] and abs(center) + full > probe["max"] * 1.000001:
             raise ValueError(f"The test expects up to {sequence.fmt(full, probe['unit'])}, but {probe['name']} "
                              f"goes to {sequence.fmt(probe['max'], probe['unit'])}. Choose another probe or a smaller peak.")
         volts = scope.volts_step(full * probe["volts_per_unit"])
+        shift = -center * probe["volts_per_unit"]
+        if abs(shift) > scope.FINE_OFFSET:  # the scope only shifts further at coarse scales
+            volts = max(volts, scope.COARSE_SCALE)
         for key, val in (("coupling", item["coupling"]), ("bandwidth", item["bandwidth"]), ("invert", False),
                          ("ratio", ratio), ("unit", "AMP" if probe["unit"] == "A" else "VOLT"),
-                         ("scale", volts * ratio), ("offset", 0)):
+                         ("scale", volts * ratio), ("offset", shift * ratio)):
             scope.set(f"ch{n}.{key}", val)
     span, before = value("span", rec["span"]), value("before", rec["before"])
     per_div = scope.time_step(span)
@@ -62,9 +66,12 @@ def configure(scope, seq, step, params, wiring, probe_list):
         probe = probe_list[wiring[trigger["on"]]["probe"]]
         ratio = scope.ratio_for(probe["volts_per_unit"])
         level = float(sequence.resolve(trigger["level"], params)) * probe["volts_per_unit"] * ratio
+        edge = sequence.resolve(trigger["edge"], params)
+        if edge not in sequence.EDGES:
+            raise ValueError("The edge to start at must be rising, falling or either.")
         scope.set("time.offset", 6 * per_div - before)
         for key, val in (("mode", "EDGE"), ("source", f"CHAN{n}"), ("coupling", "DC"),
-                         ("slope", {"rising": "POS", "falling": "NEG", "either": "RFAL"}[trigger["edge"]]),
+                         ("slope", {"rising": "POS", "falling": "NEG", "either": "RFAL"}[edge]),
                          ("level", level)):
             scope.set(f"trig.{key}", val)
     else:
@@ -74,6 +81,7 @@ def configure(scope, seq, step, params, wiring, probe_list):
         scope.set("trig.sweep", "AUTO")
     scope.set("acq.type", "NORM")
     points = float(sequence.resolve(rec["points"], params))
+    points = min(points, 12 * per_div * scope.sample_rate(len(active)))  # more would record past the screen
     # `points` is meant for the requested span; the scope may only offer a longer one
     scope.set("acq.memory", scope.memory_for(points, len(active)))
     return 12 * per_div

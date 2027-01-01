@@ -1,6 +1,7 @@
 schema: 1
 id: leakage-steady
 name: Earth leakage in normal use
+group: Mains and leakage
 about: >
   Measures the constant leakage of a circuit that stays on. It first records the clamp without current,
   so the clamp's own offset is removed from the result.

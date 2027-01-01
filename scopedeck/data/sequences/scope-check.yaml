@@ -1,0 +1,30 @@
+schema: 1
+id: scope-check
+name: Check the scope itself
+group: Scope and probes
+about: >
+  Shows the zero error and the noise of a scope input at its most sensitive setting. That is the smallest signal you can
+  trust. Let the scope warm up for half an hour first.
+inputs:
+  input: {label: Input to check, quantity: voltage, range: 0.004, coupling: DC, bandwidth: 20M, probe: direct}
+params:
+  zero_limit: {label: Largest allowed zero error, unit: V, default: 0.0021, low: 0.0001, high: 0.1, hint: The data sheet of the DS1000Z allows 2.1 mV at this setting.}
+  noise_limit: {label: Largest allowed noise, unit: V, default: 0.0005, low: 0.00001, high: 0.1, hint: RMS. The data sheet gives no value.}
+  mains: {label: Mains frequency, unit: Hz, default: 50, choices: [50, 60]}
+record: {span: 0.12, points: 1200000}
+steps:
+  - {id: main, do: Take everything off this input. A short or a 50 Ω cap on the connector is even better., demo: nothing}
+signals:
+  slow: {op: lowpass, of: input, cutoff: 2000}
+measure:
+  offset: {op: mean, of: input, label: Zero error}
+  noise: {op: ripple_rms, of: input, label: Noise (RMS)}
+  pp: {op: peak_to_peak, of: input, label: Noise (peak to peak)}
+  slow_noise: {op: ripple_rms, of: slow, label: Noise below 2 kHz}
+  hum: {op: harmonic, of: input, base: "=mains", label: Mains hum}
+verdict:
+  - {if: abs(offset) > zero_limit, status: warn, say: "The zero is {offset} off. Run the self-calibration of the scope: Utility, Self-Cal."}
+  - {if: noise > noise_limit, status: warn, say: "The noise of {noise} is higher than allowed. Keep chargers and lamps away and try again."}
+  - {status: pass, otherwise: true, say: "The input is in order: zero within {offset}, noise {noise}."}
+plots:
+  - {title: Input without a signal, show: slow, behind: input}

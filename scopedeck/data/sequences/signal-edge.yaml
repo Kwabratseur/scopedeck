@@ -1,0 +1,39 @@
+schema: 1
+id: signal-edge
+name: Edge quality of a digital signal
+group: Switches and digital signals
+about: >
+  Measures how fast a digital signal switches and how much it rings. Strong ringing can switch an input twice or damage it. Use the
+  ground spring of the probe: the long ground lead adds ringing of its own.
+inputs:
+  line: {label: Digital signal, quantity: voltage, range: "=supply", center: "=supply / 2", coupling: DC, bandwidth: OFF, probe: passive-10x}
+params:
+  supply: {label: Supply voltage, unit: V, default: 3.3, low: 0.5, high: 60}
+  most: {label: Largest allowed overshoot, unit: "%", default: 15, low: 0, high: 200}
+  slowest: {label: Slowest allowed edge, unit: s, default: 0.0000001, low: 0.000000001, high: 1}
+  span: {label: Recording time, unit: s, default: 0.000012, low: 0.0000006, high: 1, hint: A few periods of the signal.}
+record:
+  span: "=span"
+  before: "=span / 4"
+  points: 12000
+  trigger: {on: line, level: "=supply / 2", edge: rising}
+steps:
+  - {id: main, do: "Connect the probe to the signal, with the ground as short as possible.", armed: Waiting for an edge., demo: edge}
+measure:
+  rise: {op: edge_rise, of: line, label: Rise time (10 to 90 %), optional: true}
+  fall: {op: edge_fall, of: line, label: Fall time (90 to 10 %), optional: true}
+  over: {op: pulse_overshoot, of: line, label: Overshoot}
+  under: {op: pulse_undershoot, of: line, label: Undershoot}
+  top: {op: highest, of: line, label: Highest voltage}
+  bottom: {op: lowest, of: line, label: Lowest voltage}
+  high: {op: top_level, of: line, label: High level}
+  low: {op: base_level, of: line, label: Low level}
+signals:
+  volts: {op: scale, of: line, factor: 1, label: Signal}
+verdict:
+  - {if: "max(over, under) > most", status: fail, say: "The signal rings: {over} above and {under} below its levels."}
+  - {if: rise > slowest or fall > slowest, status: warn, say: "The edges are slow: {rise} up and {fall} down."}
+  - {if: rise < 0.00000001 or fall < 0.00000001, status: info, say: "An edge is as fast as the scope itself (7 ns for a DS1054Z), so the real edge can be faster."}
+  - {status: pass, otherwise: true, say: "The edges take {rise} up and {fall} down, with {over} overshoot."}
+plots:
+  - {title: Signal, show: volts, lines: [{at: "=supply", label: supply}, {at: 0, label: ground}]}
